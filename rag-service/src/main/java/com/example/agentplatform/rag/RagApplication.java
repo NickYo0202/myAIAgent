@@ -1139,6 +1139,10 @@ class RagAnswerGenerator {
             return "根据当前知识库资料，暂未查询到相关信息。";
         }
         ResumeAnswerIntent intent = ResumeAnswerIntent.detect(question);
+        Optional<String> deterministicAnswer = deterministicAnswer(intent, sources);
+        if (deterministicAnswer.isPresent()) {
+            return deterministicAnswer.get();
+        }
         List<AnswerSnippet> snippets = selectAnswerSnippets(question, intent, sources);
         if (snippets.isEmpty()) {
             return "根据当前知识库资料，暂未查询到足够相关的信息。";
@@ -1150,6 +1154,62 @@ class RagAnswerGenerator {
                     .append("来源：").append(snippet.source()).append(" #").append(snippet.chunkIndex()).append("\n");
         }
         return answer.toString();
+    }
+
+    private Optional<String> deterministicAnswer(ResumeAnswerIntent intent, List<KnowledgeChunk> sources) {
+        ResumeStructure structure = ResumeStructureExtractor.extract(sources);
+        return switch (intent) {
+            case LATEST_PROJECT -> latestProjectAnswer(structure.projects());
+            case LIST_PROJECTS -> projectListAnswer(structure.projects());
+            case COUNT_PROJECTS -> projectCountAnswer(structure.projects());
+            case COUNT_WORK_EXPERIENCE -> workExperienceCountAnswer(structure.workExperiences());
+            default -> Optional.empty();
+        };
+    }
+
+    private Optional<String> latestProjectAnswer(List<ResumeProject> projects) {
+        return projects.stream()
+                .max(Comparator.comparing(ResumeProject::end).thenComparing(ResumeProject::start))
+                .map(project -> "根据当前知识库资料：\n1. 最新项目是 " + project.display() + "\n来源：" + project.source() + " #" + project.chunkIndex() + "\n");
+    }
+
+    private Optional<String> projectListAnswer(List<ResumeProject> projects) {
+        if (projects.isEmpty()) {
+            return Optional.empty();
+        }
+        StringBuilder answer = new StringBuilder("根据当前知识库资料，共找到 ").append(projects.size()).append(" 个项目：\n");
+        int index = 1;
+        for (ResumeProject project : projects) {
+            answer.append(index++).append(". ").append(project.display()).append("\n")
+                    .append("来源：").append(project.source()).append(" #").append(project.chunkIndex()).append("\n");
+        }
+        return Optional.of(answer.toString());
+    }
+
+    private Optional<String> projectCountAnswer(List<ResumeProject> projects) {
+        if (projects.isEmpty()) {
+            return Optional.empty();
+        }
+        StringBuilder answer = new StringBuilder("根据当前知识库资料，共找到 ").append(projects.size()).append(" 个项目。\n");
+        int index = 1;
+        for (ResumeProject project : projects) {
+            answer.append(index++).append(". ").append(project.name()).append(" ").append(project.period()).append("\n")
+                    .append("来源：").append(project.source()).append(" #").append(project.chunkIndex()).append("\n");
+        }
+        return Optional.of(answer.toString());
+    }
+
+    private Optional<String> workExperienceCountAnswer(List<WorkExperience> workExperiences) {
+        if (workExperiences.isEmpty()) {
+            return Optional.empty();
+        }
+        StringBuilder answer = new StringBuilder("根据当前知识库资料，共找到 ").append(workExperiences.size()).append(" 段工作经历：\n");
+        int index = 1;
+        for (WorkExperience work : workExperiences) {
+            answer.append(index++).append(". ").append(work.display()).append("\n")
+                    .append("来源：").append(work.source()).append(" #").append(work.chunkIndex()).append("\n");
+        }
+        return Optional.of(answer.toString());
     }
 
     private List<AnswerSnippet> selectAnswerSnippets(String question, ResumeAnswerIntent intent, List<KnowledgeChunk> sources) {
@@ -1303,8 +1363,12 @@ record ResumeStructure(List<ResumeProject> projects, List<WorkExperience> workEx
 
 record ResumeProject(String name, java.time.YearMonth start, java.time.YearMonth end, String techStack, String source, int chunkIndex) {
     String display() {
-        String base = name + " " + format(start) + " - " + format(end);
+        String base = name + " " + period();
         return techStack == null || techStack.isBlank() ? base : base + "；" + techStack;
+    }
+
+    String period() {
+        return format(start) + " - " + format(end);
     }
 
     private String format(java.time.YearMonth value) {

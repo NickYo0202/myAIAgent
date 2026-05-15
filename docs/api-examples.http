@@ -1,0 +1,52 @@
+### Create chat session
+POST http://localhost:8082/api/chat/session
+Content-Type: application/json
+
+{"title":"demo"}
+
+### Send chat message
+POST http://localhost:8082/api/chat/send
+Content-Type: application/json
+
+{"sessionId":"demo-session","content":"介绍一下平台能力","model":"deepseek"}
+
+### Stream chat
+GET http://localhost:8082/api/chat/stream?sessionId=demo-session&content=hello&model=deepseek
+
+### Execute Python agent through Java service
+POST http://localhost:8085/api/agents/execute
+Content-Type: application/json
+
+{"input":"上海天气怎么样，顺便计算 12 * 8","mode":"plan_execute","context":{"city":"上海"}}
+
+### Execute Python agent directly
+POST http://localhost:8100/agent/execute
+Content-Type: application/json
+
+{"input":"查询企业知识库里的报销制度","mode":"react","context":{}}
+
+### Ingest knowledge text
+POST http://localhost:8083/api/rag/documents
+Content-Type: application/json
+
+{"name":"产品说明.md","content":"AI Agent 平台知识库支持 PDF、DOCX、TXT、Markdown 上传，文档解析，切片，语义检索，重排和带引用回答。"}
+
+### Upload knowledge file
+POST http://localhost:8083/api/rag/documents/upload
+Content-Type: multipart/form-data; boundary=boundary
+
+--boundary
+Content-Disposition: form-data; name="file"; filename="knowledge.md"
+Content-Type: text/markdown
+
+AI Agent 平台知识库支持文件上传、解析、切片、检索和引用回答。
+--boundary--
+
+### List knowledge documents
+GET http://localhost:8083/api/rag/documents
+
+### Query knowledge base
+POST http://localhost:8083/api/rag/query
+Content-Type: application/json
+
+{"question":"平台知识库支持哪些能力？","topK":5}

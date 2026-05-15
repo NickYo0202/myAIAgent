@@ -1,0 +1,6 @@
+server:
+  port: 8085
+
+python:
+  agent:
+    base-url: ${PYTHON_AGENT_BASE_URL:http://localhost:8100}

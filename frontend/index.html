@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>企业级 AI Agent 平台</title>
+    <link rel="stylesheet" href="./src/styles.css?v=20260515-layout" />
+  </head>
+  <body>
+    <main class="shell">
+      <aside class="sidebar">
+        <h1>AI Agent 平台</h1>
+        <button class="nav active" data-view="chat">对话</button>
+        <button class="nav" data-view="knowledge">知识库</button>
+        <button class="nav" data-view="image">文生图</button>
+      </aside>
+
+      <section class="workspace" data-view="chat">
+        <header>
+          <div>
+            <p class="eyebrow">Enterprise Agent Console</p>
+            <h2 id="view-title">对话与 Agent 执行台</h2>
+          </div>
+          <span id="service-status" class="status">Local Demo</span>
+        </header>
+
+        <section class="panel active" data-panel="chat">
+          <div id="messages" class="messages"></div>
+          <form id="composer" class="composer">
+            <select id="mode">
+              <option value="chat">聊天</option>
+              <option value="agent">Agent</option>
+            </select>
+            <input id="input" placeholder="输入问题，例如：上海天气怎么样，计算 12 * 8" />
+            <button type="submit">发送</button>
+          </form>
+        </section>
+
+        <section class="panel" data-panel="knowledge">
+          <div class="knowledge-layout">
+            <form id="knowledge-form" class="tool-form upload-form">
+              <label class="file-picker">
+                <span>选择知识文件</span>
+                <input id="knowledge-file" type="file" accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown" />
+              </label>
+              <div id="selected-file" class="file-summary">未选择文件</div>
+              <button type="submit">上传导入</button>
+            </form>
+
+            <form id="rag-form" class="tool-form query-form">
+              <label>
+                检索问题
+                <input id="rag-question" value="平台知识库支持哪些能力？" />
+              </label>
+              <button type="submit">查询知识库</button>
+            </form>
+
+            <section class="knowledge-docs">
+              <div class="section-head">
+                <h3>已导入文档</h3>
+                <button id="refresh-docs" class="secondary-button" type="button">刷新</button>
+              </div>
+              <div id="document-list" class="document-list"></div>
+            </section>
+
+            <section class="knowledge-answer">
+              <h3>知识库回答</h3>
+              <div id="knowledge-output" class="answer-box">上传文档后输入问题进行查询。</div>
+            </section>
+          </div>
+        </section>
+
+        <section class="panel" data-panel="image">
+          <div id="image-messages" class="messages"></div>
+          <form id="image-form" class="composer image-composer">
+            <input id="image-prompt" placeholder="描述你想生成的图片，例如：未来感 AI Agent 工作台，真实产品摄影风格" />
+            <button type="submit">生成</button>
+          </form>
+        </section>
+      </section>
+    </main>
+    <script type="module" src="./src/app.js?v=20260515-layout"></script>
+  </body>
+</html>

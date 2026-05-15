@@ -1,0 +1,227 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: agent_root
+      MYSQL_DATABASE: agent_platform
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+
+  redis:
+    image: redis:7.4
+    ports:
+      - "6379:6379"
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+
+  minio:
+    image: minio/minio:RELEASE.2024-11-07T00-52-20Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+
+  milvus-etcd:
+    image: quay.io/coreos/etcd:v3.5.18
+    command: etcd -advertise-client-urls=http://127.0.0.1:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+      ETCD_SNAPSHOT_COUNT: "50000"
+    volumes:
+      - milvus-etcd-data:/etcd
+
+  milvus:
+    image: milvusdb/milvus:v2.6.6
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_ENDPOINTS: milvus-etcd:2379
+      MINIO_ADDRESS: minio:9000
+      MINIO_ACCESS_KEY_ID: minioadmin
+      MINIO_SECRET_ACCESS_KEY: minioadmin
+    ports:
+      - "19530:19530"
+      - "9091:9091"
+    volumes:
+      - milvus-data:/var/lib/milvus
+    depends_on:
+      - milvus-etcd
+      - minio
+
+  bge-service:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-arm64-latest
+    command:
+      - --model-id
+      - BAAI/bge-small-zh-v1.5
+      - --served-model-name
+      - bge-small-zh-v1.5
+      - --port
+      - "80"
+    ports:
+      - "9997:80"
+    volumes:
+      - bge-data:/data
+
+  python-agent:
+    build:
+      context: ../python-agent
+    ports:
+      - "8100:8100"
+
+  gateway-service:
+    build:
+      context: ..
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: gateway-service
+    ports:
+      - "8088:8080"
+
+  auth-service:
+    build:
+      context: ..
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: auth-service
+    ports:
+      - "8081:8081"
+
+  chat-service:
+    build:
+      context: ..
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: chat-service
+    environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+      QWEN_API_KEY: ${QWEN_API_KEY:-}
+      QWEN_BASE_URL: ${QWEN_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      QWEN_MODEL: ${QWEN_MODEL:-qwen3.6-plus}
+      RAG_BASE_URL: ${RAG_BASE_URL:-http://rag-service:8083/api/rag}
+      CHAT_MEMORY_PATH: ${CHAT_MEMORY_PATH:-/data/chat}
+      MEMORY_RECENT_MESSAGE_LIMIT: ${MEMORY_RECENT_MESSAGE_LIMIT:-10}
+      MEMORY_SUMMARY_TRIGGER_TOKENS: ${MEMORY_SUMMARY_TRIGGER_TOKENS:-6000}
+    volumes:
+      - chat-data:/data/chat
+    ports:
+      - "8082:8082"
+
+  rag-service:
+    build:
+      context: ..
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: rag-service
+    environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+      QWEN_API_KEY: ${QWEN_API_KEY:-}
+      QWEN_BASE_URL: ${QWEN_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      QWEN_MODEL: ${QWEN_MODEL:-qwen3.6-plus}
+      RAG_VECTOR_STORE: ${RAG_VECTOR_STORE:-milvus}
+      RAG_EMBEDDING_PROVIDER: ${RAG_EMBEDDING_PROVIDER:-bge}
+      RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-bge-small-zh-v1.5}
+      MILVUS_URI: ${MILVUS_URI:-http://milvus:19530}
+      MILVUS_TOKEN: ${MILVUS_TOKEN:-}
+      MILVUS_COLLECTION: ${MILVUS_COLLECTION:-agent_knowledge_chunks_bge_small_zh}
+      BGE_BASE_URL: ${BGE_BASE_URL:-http://bge-service/v1}
+      BGE_API_KEY: ${BGE_API_KEY:-}
+      BGE_MODEL: ${BGE_MODEL:-bge-small-zh-v1.5}
+      BGE_DIMENSIONS: ${BGE_DIMENSIONS:-512}
+      RAG_METADATA_PATH: ${RAG_METADATA_PATH:-/data/rag/documents.json}
+      RAG_CHUNKS_PATH: ${RAG_CHUNKS_PATH:-/data/rag/chunks.json}
+      RAG_MIN_SCORE: ${RAG_MIN_SCORE:-0.65}
+      RAG_ANSWER_MODE: ${RAG_ANSWER_MODE:-extractive}
+    volumes:
+      - rag-data:/data/rag
+    ports:
+      - "8083:8083"
+    depends_on:
+      - milvus
+      - bge-service
+
+  workflow-service:
+    build:
+      context: ..
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: workflow-service
+    ports:
+      - "8084:8084"
+
+  agent-service:
+    build:
+      context: ..
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: agent-service
+    environment:
+      PYTHON_AGENT_BASE_URL: http://python-agent:8100
+    ports:
+      - "8085:8085"
+    depends_on:
+      - python-agent
+
+  image-service:
+    build:
+      context: ..
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: image-service
+    environment:
+      QWEN_API_KEY: ${QWEN_API_KEY:-}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DASHSCOPE_IMAGE_BASE_URL: ${DASHSCOPE_IMAGE_BASE_URL:-https://dashscope.aliyuncs.com/api/v1}
+      QWEN_IMAGE_MODEL: ${QWEN_IMAGE_MODEL:-qwen-image-2.0-pro}
+    ports:
+      - "8086:8086"
+
+  model-service:
+    build:
+      context: ..
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: model-service
+    ports:
+      - "8087:8087"
+
+  nginx:
+    image: nginx:1.27
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../frontend:/usr/share/nginx/html:ro
+    ports:
+      - "8080:80"
+    depends_on:
+      - gateway-service
+      - auth-service
+      - chat-service
+      - rag-service
+      - workflow-service
+      - agent-service
+      - image-service
+      - model-service
+
+volumes:
+  mysql-data:
+  minio-data:
+  milvus-etcd-data:
+  milvus-data:
+  bge-data:
+  rag-data:
+  chat-data:

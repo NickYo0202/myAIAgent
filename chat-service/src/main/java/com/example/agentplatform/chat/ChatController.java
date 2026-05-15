@@ -205,8 +205,20 @@ class QueryRewriteService {
     }
 
     private boolean needsContext(String query) {
+        if (isStandaloneKnowledgeQuestion(query)) {
+            return false;
+        }
         List<String> signals = List.of("这个", "那个", "它", "继续", "还有", "上面", "刚才", "怎么配置", "怎么处理", "有什么风险");
         return query.length() <= 20 || signals.stream().anyMatch(query::contains);
+    }
+
+    private boolean isStandaloneKnowledgeQuestion(String query) {
+        return containsAny(query, "最新的项目", "最近的项目", "有哪些项目", "项目有哪些", "几个项目", "多少个项目", "项目数量",
+                "几段工作经历", "多少段工作", "几家公司", "工作经历数量", "电话", "手机", "联系方式", "邮箱", "会哪些技术", "熟悉什么", "专业技能");
+    }
+
+    private boolean containsAny(String value, String... needles) {
+        return Arrays.stream(needles).anyMatch(value::contains);
     }
 
     private String latestTopic(List<ChatMessage> recentMessages) {

@@ -1138,7 +1138,8 @@ class RagAnswerGenerator {
         if (sources == null || sources.isEmpty()) {
             return "根据当前知识库资料，暂未查询到相关信息。";
         }
-        List<AnswerSnippet> snippets = selectAnswerSnippets(question, sources);
+        ResumeAnswerIntent intent = ResumeAnswerIntent.detect(question);
+        List<AnswerSnippet> snippets = selectAnswerSnippets(question, intent, sources);
         if (snippets.isEmpty()) {
             return "根据当前知识库资料，暂未查询到足够相关的信息。";
         }
@@ -1151,10 +1152,10 @@ class RagAnswerGenerator {
         return answer.toString();
     }
 
-    private List<AnswerSnippet> selectAnswerSnippets(String question, List<KnowledgeChunk> sources) {
+    private List<AnswerSnippet> selectAnswerSnippets(String question, ResumeAnswerIntent intent, List<KnowledgeChunk> sources) {
         Set<String> terms = answerTerms(question);
-        boolean contactQuestion = containsAny(question, "电话", "手机", "联系", "邮箱");
-        boolean projectQuestion = containsAny(question, "项目", "经历", "做过");
+        boolean contactQuestion = intent == ResumeAnswerIntent.CONTACT_INFO;
+        boolean projectQuestion = intent.isProjectIntent();
         if (projectQuestion) {
             List<AnswerSnippet> projectSnippets = selectProjectSnippets(sources);
             if (!projectSnippets.isEmpty()) {
@@ -1307,6 +1308,47 @@ class RagAnswerGenerator {
 
 
 record AnswerSnippet(String source, int chunkIndex, String text, double score) {
+}
+
+enum ResumeAnswerIntent {
+    LATEST_PROJECT,
+    LIST_PROJECTS,
+    COUNT_PROJECTS,
+    COUNT_WORK_EXPERIENCE,
+    CONTACT_INFO,
+    SKILL_SUMMARY,
+    GENERIC_KB_ANSWER;
+
+    static ResumeAnswerIntent detect(String question) {
+        String text = question == null ? "" : question.trim();
+        if (containsAny(text, "电话", "手机", "联系方式", "联系", "邮箱")) {
+            return CONTACT_INFO;
+        }
+        if (containsAny(text, "最新", "最近") && containsAny(text, "项目")) {
+            return LATEST_PROJECT;
+        }
+        if (containsAny(text, "几个项目", "多少个项目", "项目数量")) {
+            return COUNT_PROJECTS;
+        }
+        if (containsAny(text, "几段工作经历", "几段经历", "多少段工作", "几家公司", "工作经历数量")) {
+            return COUNT_WORK_EXPERIENCE;
+        }
+        if (containsAny(text, "有哪些项目", "项目有哪些", "做过哪些项目", "项目经历")) {
+            return LIST_PROJECTS;
+        }
+        if (containsAny(text, "会哪些技术", "熟悉什么", "专业技能", "技术能力", "技能")) {
+            return SKILL_SUMMARY;
+        }
+        return GENERIC_KB_ANSWER;
+    }
+
+    boolean isProjectIntent() {
+        return this == LATEST_PROJECT || this == LIST_PROJECTS || this == COUNT_PROJECTS;
+    }
+
+    private static boolean containsAny(String value, String... needles) {
+        return Arrays.stream(needles).anyMatch(value::contains);
+    }
 }
 
 class ContextCompressor {

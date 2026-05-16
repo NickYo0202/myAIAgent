@@ -1,7 +1,14 @@
 # AI Agent 项目阶段汇报
 
 更新时间：2026-05-16  
-当前分支：`feature/long-term-memory-mvp`
+当前分支：`feature/mybatis-mysql-access`
+
+## 0. 当前开发约定
+
+- Maven 构建优先使用国内阿里云 Maven 镜像，减少依赖下载失败和下载过慢的问题；项目已提供 `docker/maven-settings-aliyun.xml`。
+- Maven 打包默认跳过测试，命令示例：`mvn -s docker/maven-settings-aliyun.xml -Dmaven.test.skip=true package`。
+- Spring Boot 项目连接 MySQL 时，业务持久层优先使用 MyBatis Mapper，不再新增原生 JDBC / `JdbcTemplate` 持久层代码。
+- 数据库连接参数仍通过 Spring Boot 的 `spring.datasource.*` 配置管理，不把连接串、密码、API Key 等敏感信息写入代码。
 
 ## 1. 项目定位
 

@@ -60,7 +60,7 @@ flowchart LR
 | 层级 | 技术 |
 | --- | --- |
 | 前端 | 原生 HTML / CSS / JavaScript |
-| 后端 | Java 17、Spring Boot、Spring Web、Spring WebFlux、Spring JDBC |
+| 后端 | Java 17、Spring Boot、Spring Web、Spring WebFlux、MyBatis |
 | RAG 文档解析 | Apache PDFBox、Apache POI |
 | 向量数据库 | Milvus 2.6.x |
 | Embedding | BAAI/bge-small-zh-v1.5，通过 HuggingFace text-embeddings-inference 镜像提供 |
@@ -69,6 +69,13 @@ flowchart LR
 | Agent | Python 3.11、FastAPI |
 | 编排 | Docker Compose、Nginx |
 | 模型 API | DeepSeek、Qwen、DashScope 文生图 |
+
+当前项目开发约定：
+
+- Maven 构建优先使用国内阿里云 Maven 镜像。项目提供 `docker/maven-settings-aliyun.xml`，可通过 Maven `-s` 参数使用。
+- Maven 打包默认跳过测试，例如：`mvn -s docker/maven-settings-aliyun.xml -Dmaven.test.skip=true package`。
+- Spring Boot 服务连接 MySQL 的业务持久层优先使用 MyBatis Mapper。
+- MySQL 连接信息仍由 Spring Boot `spring.datasource.*` 读取，避免把数据库连接串、密码或 API Key 写死在代码里。
 
 ## 4. 目录结构
 
@@ -471,7 +478,7 @@ BAAI/bge-small-zh-v1.5
 | 工作经历数量一开始检索不到 | topK 命中项目 chunk，但没命中工作经历 chunk | 对简历事实类问题使用全部 active chunks 做结构化抽取 |
 | 标题识别误把项目名识别成 section | 旧逻辑只要包含“项目”就可能当成标题 | 标题识别改为严格匹配标题格式，并排除带日期范围的经历行 |
 | MySQL 命令行中文显示成 `????` | 终端或 mysql client 字符集显示问题 | JDBC URL 使用 `useUnicode=true&characterEncoding=utf8`，API 返回中文正常 |
-| 需要用 Spring Boot 配置数据库 | 早期代码倾向自己读取 DB 环境变量 | 改为 `spring.datasource.*`，代码注入 `DataSource` |
+| 需要用 Spring Boot 配置数据库 | 早期代码倾向自己读取 DB 环境变量 | 改为 `spring.datasource.*` 管理连接配置，业务 SQL 通过 MyBatis Mapper 执行 |
 | Milvus BM25 Function 不稳定 | 当前 Java SDK 和本地 Milvus BM25 Function 集成成本较高 | 按计划使用本地 Java BM25 fallback，保证稳定可用 |
 | BGE 服务首次启动慢 | 镜像首次需要下载模型 | 使用更小的 `bge-small-zh-v1.5`，并挂载 `bge-data` volume 复用模型缓存 |
 | PDF 导入失败 | PDF 可能是扫描件或加密文件，没有可提取文本 | 当前支持可复制文本 PDF；扫描件后续需要 OCR |
@@ -634,11 +641,11 @@ BM25 是一种经典关键词检索算法。它会根据词在文档中的出现
 
 ### Q22：MySQL 表是怎么创建的？
 
-当前 RAG 服务启动时会检查并创建所需表，包括 `rag_document`、`knowledge_chunk`、`rag_eval_dataset`、`rag_eval_question`。这是开发阶段简单方案。生产环境建议改用 Flyway 或 Liquibase 管理 schema 版本。
+当前 RAG 服务启动时会检查并创建所需表，包括 `rag_document`、`knowledge_chunk`、`rag_eval_dataset`、`rag_eval_question`。这些 SQL 由 MyBatis Mapper 承载。这是开发阶段简单方案，生产环境建议改用 Flyway 或 Liquibase 管理 schema 版本。
 
 ### Q23：为什么数据库配置要用 Spring Boot？
 
-Spring Boot 的 `spring.datasource.*` 是标准配置方式，可以自动创建 `DataSource` 和连接池。代码只需要注入 `DataSource`，不用自己读取数据库 URL、用户名、密码，也更符合 Spring 项目习惯。
+Spring Boot 的 `spring.datasource.*` 是标准配置方式，可以自动创建数据源和连接池。业务代码不再自己读取数据库 URL、用户名、密码，也不直接手写连接获取逻辑，而是把 SQL 放在 MyBatis Mapper 中，由 MyBatis 执行数据库访问。
 
 ### Q24：Hikari 是什么？
 

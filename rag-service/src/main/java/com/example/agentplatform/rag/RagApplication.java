@@ -41,10 +41,6 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.text.BreakIterator;
 import java.time.Duration;
@@ -52,7 +48,6 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
-import javax.sql.DataSource;
 
 @SpringBootApplication
 public class RagApplication {
@@ -61,8 +56,8 @@ public class RagApplication {
     }
 
     @Bean
-    RagRuntime ragRuntime(DataSource dataSource, @Value("${rag.answer.mode:llm}") String answerMode) {
-        return RagRuntime.fromEnv(dataSource, answerMode);
+    RagRuntime ragRuntime(RagMapper ragMapper, @Value("${rag.answer.mode:llm}") String answerMode) {
+        return RagRuntime.fromEnv(ragMapper, answerMode);
     }
 }
 
@@ -199,7 +194,7 @@ class RagRuntime {
         this.answerMode = answerMode == null || answerMode.isBlank() ? "llm" : answerMode.trim();
     }
 
-    static RagRuntime fromEnv(DataSource dataSource, String answerMode) {
+    static RagRuntime fromEnv(RagMapper ragMapper, String answerMode) {
         EmbeddingModel localEmbedding = new LocalEmbeddingModel();
         EmbeddingModel embeddingModel = "bge".equalsIgnoreCase(envOrDefault("RAG_EMBEDDING_PROVIDER", "local"))
                 ? new FallbackEmbeddingModel(new BgeEmbeddingModel(), localEmbedding)
@@ -212,9 +207,9 @@ class RagRuntime {
                 new Chunker(),
                 embeddingModel,
                 vectorStore,
-                DocumentCatalog.fromEnv(dataSource),
-                ChunkCatalog.fromEnv(dataSource),
-                EvalCatalog.fromEnv(dataSource),
+                DocumentCatalog.fromEnv(ragMapper),
+                ChunkCatalog.fromEnv(ragMapper),
+                EvalCatalog.fromEnv(ragMapper),
                 intEnvOrDefault("RAG_CHUNK_SIZE", 512),
                 intEnvOrDefault("RAG_CHUNK_OVERLAP", 80),
                 doubleEnvOrDefault("RAG_HYBRID_DENSE_WEIGHT", 0.65),
@@ -592,9 +587,9 @@ class DocumentCatalog {
         this.mysql = mysql;
     }
 
-    static DocumentCatalog fromEnv(DataSource dataSource) {
+    static DocumentCatalog fromEnv(RagMapper ragMapper) {
         String value = Optional.ofNullable(System.getenv("RAG_METADATA_PATH")).orElse("/data/rag/documents.json").trim();
-        return new DocumentCatalog(Path.of(value.isBlank() ? "/data/rag/documents.json" : value), RagMysql.fromEnv(dataSource));
+        return new DocumentCatalog(Path.of(value.isBlank() ? "/data/rag/documents.json" : value), RagMysql.fromEnv(ragMapper));
     }
 
     List<DocumentSummary> load() {
@@ -682,9 +677,9 @@ class ChunkCatalog {
         this.mysql = mysql;
     }
 
-    static ChunkCatalog fromEnv(DataSource dataSource) {
+    static ChunkCatalog fromEnv(RagMapper ragMapper) {
         String value = Optional.ofNullable(System.getenv("RAG_CHUNKS_PATH")).orElse("/data/rag/chunks.json").trim();
-        return new ChunkCatalog(Path.of(value.isBlank() ? "/data/rag/chunks.json" : value), RagMysql.fromEnv(dataSource));
+        return new ChunkCatalog(Path.of(value.isBlank() ? "/data/rag/chunks.json" : value), RagMysql.fromEnv(ragMapper));
     }
 
     List<KnowledgeChunk> load() {
@@ -795,8 +790,8 @@ class EvalCatalog {
         this.mysql = mysql;
     }
 
-    static EvalCatalog fromEnv(DataSource dataSource) {
-        return new EvalCatalog(RagMysql.fromEnv(dataSource));
+    static EvalCatalog fromEnv(RagMapper ragMapper) {
+        return new EvalCatalog(RagMysql.fromEnv(ragMapper));
     }
 
     RagEvalDataset createDataset(String kbId, String name, String description, List<RagEvalQuestion> questions) {
@@ -818,20 +813,20 @@ class EvalCatalog {
 class RagMysql {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private final boolean enabled;
-    private final DataSource dataSource;
+    private final RagMapper mapper;
 
-    private RagMysql(boolean enabled, DataSource dataSource) {
+    private RagMysql(boolean enabled, RagMapper mapper) {
         this.enabled = enabled;
-        this.dataSource = dataSource;
+        this.mapper = mapper;
         if (enabled) {
             initSchema();
         }
     }
 
-    static RagMysql fromEnv(DataSource dataSource) {
+    static RagMysql fromEnv(RagMapper mapper) {
         String storage = Optional.ofNullable(System.getenv("RAG_STORAGE")).orElse("json").trim();
-        boolean enabled = "mysql".equalsIgnoreCase(storage) && dataSource != null;
-        return new RagMysql(enabled, dataSource);
+        boolean enabled = "mysql".equalsIgnoreCase(storage) && mapper != null;
+        return new RagMysql(enabled, mapper);
     }
 
     boolean enabled() {
@@ -839,98 +834,88 @@ class RagMysql {
     }
 
     List<DocumentSummary> loadDocuments() {
-        try (Connection connection = connect(); Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery("SELECT document_id,name,content_type,chunk_count,create_time FROM rag_document ORDER BY create_time DESC")) {
-            List<DocumentSummary> result = new ArrayList<>();
-            while (rs.next()) {
-                result.add(new DocumentSummary(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4), rs.getTimestamp(5).toInstant()));
-            }
-            return result;
+        try {
+            return mapper.loadDocuments().stream()
+                    .map(row -> new DocumentSummary(
+                            stringColumn(row, "document_id"),
+                            stringColumn(row, "name"),
+                            stringColumn(row, "content_type"),
+                            intColumn(row, "chunk_count"),
+                            instantColumn(row, "create_time")
+                    ))
+                    .toList();
         } catch (Exception exception) {
             throw new IllegalStateException("加载 MySQL 知识库文档失败：" + exception.getMessage(), exception);
         }
     }
 
     void replaceDocuments(List<DocumentSummary> documents) {
-        try (Connection connection = connect()) {
-            connection.setAutoCommit(false);
-            try (Statement delete = connection.createStatement()) {
-                delete.executeUpdate("DELETE FROM rag_document");
+        try {
+            mapper.deleteDocuments();
+            List<RagDocumentRow> rows = documents.stream()
+                    .map(document -> new RagDocumentRow(document.documentId(), document.name(), document.contentType(), document.chunkCount(), Timestamp.from(document.createTime())))
+                    .toList();
+            if (!rows.isEmpty()) {
+                mapper.insertDocuments(rows);
             }
-            try (PreparedStatement statement = connection.prepareStatement("INSERT INTO rag_document(document_id,name,content_type,chunk_count,create_time) VALUES(?,?,?,?,?)")) {
-                for (DocumentSummary document : documents) {
-                    statement.setString(1, document.documentId());
-                    statement.setString(2, document.name());
-                    statement.setString(3, document.contentType());
-                    statement.setInt(4, document.chunkCount());
-                    statement.setTimestamp(5, Timestamp.from(document.createTime()));
-                    statement.addBatch();
-                }
-                statement.executeBatch();
-            }
-            connection.commit();
         } catch (Exception exception) {
             throw new IllegalStateException("保存 MySQL 知识库文档失败：" + exception.getMessage(), exception);
         }
     }
 
     List<KnowledgeChunk> loadChunks() {
-        try (Connection connection = connect(); Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery("SELECT id,kb_id,doc_id,chunk_index,title,section,page,content,metadata,vector_id,sparse_vector_id,token_count,source,tags FROM knowledge_chunk ORDER BY doc_id,chunk_index")) {
-            List<KnowledgeChunk> result = new ArrayList<>();
-            while (rs.next()) {
-                result.add(new KnowledgeChunk(
-                        rs.getString("id"),
-                        rs.getString("doc_id"),
-                        rs.getString("kb_id"),
-                        rs.getString("source"),
-                        rs.getString("title"),
-                        rs.getString("section"),
-                        rs.getInt("page"),
-                        rs.getInt("chunk_index"),
-                        rs.getString("content"),
-                        readStringList(rs.getString("tags")),
-                        rs.getInt("token_count"),
-                        readMap(rs.getString("metadata")),
-                        rs.getString("vector_id"),
-                        rs.getString("sparse_vector_id"),
-                        0
-                ));
-            }
-            return result;
+        try {
+            return mapper.loadChunks().stream()
+                    .map(row -> new KnowledgeChunk(
+                            stringColumn(row, "id"),
+                            stringColumn(row, "doc_id"),
+                            stringColumn(row, "kb_id"),
+                            stringColumn(row, "source"),
+                            stringColumn(row, "title"),
+                            stringColumn(row, "section"),
+                            intColumn(row, "page"),
+                            intColumn(row, "chunk_index"),
+                            stringColumn(row, "content"),
+                            readStringList(stringColumn(row, "tags")),
+                            intColumn(row, "token_count"),
+                            readMap(stringColumn(row, "metadata")),
+                            stringColumn(row, "vector_id"),
+                            stringColumn(row, "sparse_vector_id"),
+                            0
+                    ))
+                    .toList();
         } catch (Exception exception) {
             throw new IllegalStateException("加载 MySQL 知识库切片失败：" + exception.getMessage(), exception);
         }
     }
 
     void replaceChunks(List<KnowledgeChunk> chunks) {
-        try (Connection connection = connect()) {
-            connection.setAutoCommit(false);
-            try (Statement delete = connection.createStatement()) {
-                delete.executeUpdate("DELETE FROM knowledge_chunk");
+        try {
+            mapper.deleteChunks();
+            Timestamp now = Timestamp.from(Instant.now());
+            List<RagChunkRow> rows = chunks.stream()
+                    .map(chunk -> new RagChunkRow(
+                            chunk.id(),
+                            chunk.kbId(),
+                            chunk.documentId(),
+                            chunk.chunkIndex(),
+                            chunk.title(),
+                            chunk.section(),
+                            chunk.page(),
+                            chunk.content(),
+                            "",
+                            writeJson(chunk.metadata()),
+                            chunk.vectorId(),
+                            chunk.sparseVectorId(),
+                            chunk.tokenCount(),
+                            chunk.source(),
+                            writeJson(chunk.tags()),
+                            now
+                    ))
+                    .toList();
+            if (!rows.isEmpty()) {
+                mapper.insertChunks(rows);
             }
-            String sql = "INSERT INTO knowledge_chunk(id,kb_id,doc_id,chunk_index,title,section,page,content,summary,metadata,vector_id,sparse_vector_id,token_count,source,tags,create_time) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
-                for (KnowledgeChunk chunk : chunks) {
-                    statement.setString(1, chunk.id());
-                    statement.setString(2, chunk.kbId());
-                    statement.setString(3, chunk.documentId());
-                    statement.setInt(4, chunk.chunkIndex());
-                    statement.setString(5, chunk.title());
-                    statement.setString(6, chunk.section());
-                    statement.setInt(7, chunk.page());
-                    statement.setString(8, chunk.content());
-                    statement.setString(9, "");
-                    statement.setString(10, writeJson(chunk.metadata()));
-                    statement.setString(11, chunk.vectorId());
-                    statement.setString(12, chunk.sparseVectorId());
-                    statement.setInt(13, chunk.tokenCount());
-                    statement.setString(14, chunk.source());
-                    statement.setString(15, writeJson(chunk.tags()));
-                    statement.setTimestamp(16, Timestamp.from(Instant.now()));
-                    statement.addBatch();
-                }
-                statement.executeBatch();
-            }
-            connection.commit();
         } catch (Exception exception) {
             throw new IllegalStateException("保存 MySQL 知识库切片失败：" + exception.getMessage(), exception);
         }
@@ -938,88 +923,80 @@ class RagMysql {
 
     RagEvalDataset createDataset(String kbId, String name, String description, List<RagEvalQuestion> questions) {
         String datasetId = UUID.randomUUID().toString();
-        try (Connection connection = connect()) {
-            connection.setAutoCommit(false);
-            try (PreparedStatement statement = connection.prepareStatement("INSERT INTO rag_eval_dataset(id,kb_id,name,description,create_time) VALUES(?,?,?,?,?)")) {
-                statement.setString(1, datasetId);
-                statement.setString(2, kbId);
-                statement.setString(3, name);
-                statement.setString(4, description);
-                statement.setTimestamp(5, Timestamp.from(Instant.now()));
-                statement.executeUpdate();
+        Instant now = Instant.now();
+        try {
+            mapper.insertDataset(new RagEvalDatasetRow(datasetId, kbId, name, description, Timestamp.from(now)));
+            List<RagEvalQuestionRow> rows = questions.stream()
+                    .map(question -> new RagEvalQuestionRow(
+                            UUID.randomUUID().toString(),
+                            datasetId,
+                            question.question(),
+                            "",
+                            writeJson(question.expectedChunkIds() == null ? List.of() : question.expectedChunkIds()),
+                            writeJson(question.answerKeywords() == null ? List.of() : question.answerKeywords()),
+                            Timestamp.from(now)
+                    ))
+                    .toList();
+            if (!rows.isEmpty()) {
+                mapper.insertQuestions(rows);
             }
-            try (PreparedStatement statement = connection.prepareStatement("INSERT INTO rag_eval_question(id,dataset_id,question,expected_doc_id,expected_chunk_ids,answer_keywords,create_time) VALUES(?,?,?,?,?,?,?)")) {
-                for (RagEvalQuestion question : questions) {
-                    statement.setString(1, UUID.randomUUID().toString());
-                    statement.setString(2, datasetId);
-                    statement.setString(3, question.question());
-                    statement.setString(4, "");
-                    statement.setString(5, writeJson(question.expectedChunkIds() == null ? List.of() : question.expectedChunkIds()));
-                    statement.setString(6, writeJson(question.answerKeywords() == null ? List.of() : question.answerKeywords()));
-                    statement.setTimestamp(7, Timestamp.from(Instant.now()));
-                    statement.addBatch();
-                }
-                statement.executeBatch();
-            }
-            connection.commit();
-            return new RagEvalDataset(datasetId, kbId, name, description, Instant.now(), questions.size());
+            return new RagEvalDataset(datasetId, kbId, name, description, now, questions.size());
         } catch (Exception exception) {
             throw new IllegalStateException("创建 RAG 评测集失败：" + exception.getMessage(), exception);
         }
     }
 
     List<RagEvalDataset> datasets() {
-        String sql = "SELECT d.id,d.kb_id,d.name,d.description,d.create_time,COUNT(q.id) question_count FROM rag_eval_dataset d LEFT JOIN rag_eval_question q ON d.id=q.dataset_id GROUP BY d.id,d.kb_id,d.name,d.description,d.create_time ORDER BY d.create_time DESC";
-        try (Connection connection = connect(); Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery(sql)) {
-            List<RagEvalDataset> result = new ArrayList<>();
-            while (rs.next()) {
-                result.add(new RagEvalDataset(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getTimestamp(5).toInstant(), rs.getInt(6)));
-            }
-            return result;
+        try {
+            return mapper.datasets().stream()
+                    .map(row -> new RagEvalDataset(
+                            stringColumn(row, "id"),
+                            stringColumn(row, "kb_id"),
+                            stringColumn(row, "name"),
+                            stringColumn(row, "description"),
+                            instantColumn(row, "create_time"),
+                            intColumn(row, "question_count")
+                    ))
+                    .toList();
         } catch (Exception exception) {
             throw new IllegalStateException("加载 RAG 评测集失败：" + exception.getMessage(), exception);
         }
     }
 
     List<RagEvalQuestion> questions(String datasetId) {
-        try (Connection connection = connect(); PreparedStatement statement = connection.prepareStatement("SELECT question,expected_chunk_ids,answer_keywords FROM rag_eval_question WHERE dataset_id=? ORDER BY create_time ASC")) {
-            statement.setString(1, datasetId);
-            try (ResultSet rs = statement.executeQuery()) {
-                List<RagEvalQuestion> result = new ArrayList<>();
-                while (rs.next()) {
-                    result.add(new RagEvalQuestion(rs.getString(1), readStringList(rs.getString(2)), readStringList(rs.getString(3))));
-                }
-                return result;
-            }
+        try {
+            return mapper.questions(datasetId).stream()
+                    .map(row -> new RagEvalQuestion(
+                            stringColumn(row, "question"),
+                            readStringList(stringColumn(row, "expected_chunk_ids")),
+                            readStringList(stringColumn(row, "answer_keywords"))
+                    ))
+                    .toList();
         } catch (Exception exception) {
             throw new IllegalStateException("加载 RAG 评测问题失败：" + exception.getMessage(), exception);
         }
     }
 
     private void initSchema() {
-        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
-            statement.executeUpdate("CREATE TABLE IF NOT EXISTS rag_document (document_id VARCHAR(64) PRIMARY KEY, name VARCHAR(255) NOT NULL, content_type VARCHAR(128), chunk_count INT DEFAULT 0, create_time DATETIME NOT NULL)");
-            statement.executeUpdate("CREATE TABLE IF NOT EXISTS knowledge_chunk (id VARCHAR(64) PRIMARY KEY, kb_id VARCHAR(64) NOT NULL, doc_id VARCHAR(64) NOT NULL, chunk_index INT NOT NULL, title VARCHAR(255), section VARCHAR(255), page INT DEFAULT 0, content MEDIUMTEXT NOT NULL, summary TEXT, metadata JSON, vector_id VARCHAR(128), sparse_vector_id VARCHAR(128), token_count INT DEFAULT 0, source VARCHAR(512), tags JSON, create_time DATETIME, INDEX idx_doc_id(doc_id), INDEX idx_kb_id(kb_id))");
-            statement.executeUpdate("CREATE TABLE IF NOT EXISTS rag_eval_dataset (id VARCHAR(64) PRIMARY KEY, kb_id VARCHAR(64) NOT NULL, name VARCHAR(255), description TEXT, create_time DATETIME)");
-            statement.executeUpdate("CREATE TABLE IF NOT EXISTS rag_eval_question (id VARCHAR(64) PRIMARY KEY, dataset_id VARCHAR(64) NOT NULL, question TEXT NOT NULL, expected_doc_id VARCHAR(64), expected_chunk_ids JSON, answer_keywords JSON, create_time DATETIME, INDEX idx_dataset_id(dataset_id))");
-            addColumnIfMissing(statement, "knowledge_chunk", "page", "INT DEFAULT 0");
-            addColumnIfMissing(statement, "knowledge_chunk", "source", "VARCHAR(512)");
-            addColumnIfMissing(statement, "knowledge_chunk", "tags", "JSON");
+        try {
+            mapper.createDocumentTable();
+            mapper.createChunkTable();
+            mapper.createEvalDatasetTable();
+            mapper.createEvalQuestionTable();
+            addChunkColumnIfMissing("page", "INT DEFAULT 0");
+            addChunkColumnIfMissing("source", "VARCHAR(512)");
+            addChunkColumnIfMissing("tags", "JSON");
         } catch (Exception exception) {
             throw new IllegalStateException("初始化 MySQL RAG 表失败：" + exception.getMessage(), exception);
         }
     }
 
-    private void addColumnIfMissing(Statement statement, String table, String column, String definition) {
+    private void addChunkColumnIfMissing(String column, String definition) {
         try {
-            statement.executeUpdate("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+            mapper.addChunkColumnIfMissing(column, definition);
         } catch (Exception ignored) {
             // Column already exists.
         }
-    }
-
-    private Connection connect() throws Exception {
-        return dataSource.getConnection();
     }
 
     private String writeJson(Object value) {
@@ -1054,6 +1031,69 @@ class RagMysql {
             return Arrays.stream(json.split(",")).map(String::trim).filter(item -> !item.isBlank()).toList();
         }
         return List.of();
+    }
+
+    private String stringColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private int intColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value));
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private Instant instantColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        if (value instanceof Timestamp timestamp) {
+            return timestamp.toInstant();
+        }
+        if (value instanceof java.util.Date date) {
+            return date.toInstant();
+        }
+        try {
+            return Instant.parse(String.valueOf(value));
+        } catch (Exception ignored) {
+            return Instant.now();
+        }
+    }
+
+    private Object columnValue(Map<String, Object> row, String column) {
+        if (row.containsKey(column)) {
+            return row.get(column);
+        }
+        String camelCase = toCamelCase(column);
+        if (row.containsKey(camelCase)) {
+            return row.get(camelCase);
+        }
+        String upperCase = column.toUpperCase(Locale.ROOT);
+        if (row.containsKey(upperCase)) {
+            return row.get(upperCase);
+        }
+        return null;
+    }
+
+    private String toCamelCase(String value) {
+        StringBuilder result = new StringBuilder();
+        boolean upperNext = false;
+        for (char ch : value.toCharArray()) {
+            if (ch == '_') {
+                upperNext = true;
+            } else if (upperNext) {
+                result.append(Character.toUpperCase(ch));
+                upperNext = false;
+            } else {
+                result.append(ch);
+            }
+        }
+        return result.toString();
     }
 }
 

@@ -19,21 +19,14 @@ import io.milvus.v2.service.vector.request.data.FloatVec;
 import io.milvus.v2.service.vector.response.SearchResp;
 import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
-import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.sql.PreparedStatement;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -58,9 +51,9 @@ class LongTermMemoryService {
     private final MemoryVectorStore vectorStore;
     private final MemoryExtractor extractor;
 
-    LongTermMemoryService(DataSource dataSource, LongTermMemoryProperties properties) {
+    LongTermMemoryService(LongTermMemoryMapper mapper, LongTermMemoryProperties properties) {
         this.properties = properties;
-        this.repository = new LongTermMemoryRepository(dataSource);
+        this.repository = new LongTermMemoryRepository(mapper);
         MemoryEmbeddingModel localEmbedding = new LocalMemoryEmbeddingModel(properties.embeddingDimensions());
         this.embeddingModel = "bge".equalsIgnoreCase(properties.embeddingProvider())
                 ? new FallbackMemoryEmbeddingModel(new BgeMemoryEmbeddingModel(properties), localEmbedding)
@@ -518,169 +511,78 @@ class LongTermMemoryProperties {
 }
 
 class LongTermMemoryRepository {
-    private final JdbcTemplate jdbc;
-    private final RowMapper<LongTermMemoryRecord> mapper = (rs, rowNum) -> new LongTermMemoryRecord(
-            rs.getLong("id"),
-            rs.getString("user_id"),
-            rs.getString("memory_type"),
-            rs.getString("content"),
-            rs.getString("summary"),
-            rs.getString("vector_id"),
-            rs.getString("collection_name"),
-            rs.getDouble("importance_score"),
-            rs.getDouble("confidence_score"),
-            rs.getString("status"),
-            rs.getString("scope_type"),
-            rs.getString("scope_id"),
-            rs.getString("source_session_id"),
-            rs.getString("source_message_id"),
-            rs.getString("source_type"),
-            rs.getInt("access_count"),
-            instant(rs.getTimestamp("create_time")),
-            instant(rs.getTimestamp("update_time"))
-    );
+    private final LongTermMemoryMapper mapper;
 
-    LongTermMemoryRepository(DataSource dataSource) {
-        this.jdbc = new JdbcTemplate(dataSource);
+    LongTermMemoryRepository(LongTermMemoryMapper mapper) {
+        this.mapper = mapper;
     }
 
     void initializeSchema() {
-        jdbc.execute("""
-                CREATE TABLE IF NOT EXISTS user_memory (
-                  id BIGINT PRIMARY KEY AUTO_INCREMENT,
-                  user_id VARCHAR(128) NOT NULL,
-                  memory_type VARCHAR(64) NOT NULL,
-                  content TEXT NOT NULL,
-                  summary VARCHAR(512),
-                  vector_id VARCHAR(128),
-                  collection_name VARCHAR(128),
-                  importance_score DOUBLE DEFAULT 0,
-                  confidence_score DOUBLE DEFAULT 0,
-                  status VARCHAR(32) DEFAULT 'ACTIVE',
-                  scope_type VARCHAR(32) DEFAULT 'USER',
-                  scope_id VARCHAR(128) DEFAULT 'default',
-                  source_session_id VARCHAR(128),
-                  source_message_id VARCHAR(128),
-                  source_type VARCHAR(64),
-                  access_count INT DEFAULT 0,
-                  last_access_time DATETIME,
-                  expire_time DATETIME,
-                  replaced_by BIGINT,
-                  version INT DEFAULT 1,
-                  metadata JSON,
-                  create_time DATETIME NOT NULL,
-                  update_time DATETIME NOT NULL,
-                  INDEX idx_user_status(user_id, status),
-                  INDEX idx_user_type_status(user_id, memory_type, status),
-                  INDEX idx_scope_status(scope_type, scope_id, status),
-                  INDEX idx_vector_id(vector_id)
-                )
-                """);
-        jdbc.execute("""
-                CREATE TABLE IF NOT EXISTS user_memory_log (
-                  id BIGINT PRIMARY KEY AUTO_INCREMENT,
-                  memory_id BIGINT,
-                  action VARCHAR(64) NOT NULL,
-                  operator VARCHAR(64),
-                  before_content TEXT,
-                  after_content TEXT,
-                  create_time DATETIME NOT NULL,
-                  INDEX idx_memory_log_memory(memory_id)
-                )
-                """);
-        jdbc.execute("""
-                CREATE TABLE IF NOT EXISTS user_memory_setting (
-                  user_id VARCHAR(128) PRIMARY KEY,
-                  enable_write BOOLEAN NOT NULL DEFAULT TRUE,
-                  enable_recall BOOLEAN NOT NULL DEFAULT TRUE,
-                  create_time DATETIME NOT NULL,
-                  update_time DATETIME NOT NULL
-                )
-                """);
+        mapper.createMemoryTable();
+        mapper.createMemoryLogTable();
+        mapper.createMemorySettingTable();
     }
 
     LongTermMemoryRecord insert(MemoryCandidate candidate, String userId, String scopeType, String scopeId) {
         Instant now = Instant.now();
-        KeyHolder keyHolder = new GeneratedKeyHolder();
-        jdbc.update(connection -> {
-            PreparedStatement ps = connection.prepareStatement("""
-                    INSERT INTO user_memory (
-                      user_id, memory_type, content, summary, importance_score, confidence_score, status,
-                      scope_type, scope_id, source_session_id, source_message_id, source_type, metadata,
-                      create_time, update_time
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING_VECTOR', ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, Statement.RETURN_GENERATED_KEYS);
-            ps.setString(1, userId);
-            ps.setString(2, candidate.memoryType());
-            ps.setString(3, candidate.content());
-            ps.setString(4, candidate.summary());
-            ps.setDouble(5, candidate.importanceScore());
-            ps.setDouble(6, candidate.confidenceScore());
-            ps.setString(7, scopeType);
-            ps.setString(8, scopeId);
-            ps.setString(9, candidate.sourceSessionId());
-            ps.setString(10, candidate.sourceMessageId());
-            ps.setString(11, candidate.sourceType());
-            ps.setString(12, candidate.metadata());
-            ps.setTimestamp(13, Timestamp.from(now));
-            ps.setTimestamp(14, Timestamp.from(now));
-            return ps;
-        }, keyHolder);
-        long id = Objects.requireNonNull(keyHolder.getKey()).longValue();
+        LongTermMemoryInsertRow row = new LongTermMemoryInsertRow();
+        row.setUserId(userId);
+        row.setMemoryType(candidate.memoryType());
+        row.setContent(candidate.content());
+        row.setSummary(candidate.summary());
+        row.setImportanceScore(candidate.importanceScore());
+        row.setConfidenceScore(candidate.confidenceScore());
+        row.setScopeType(scopeType);
+        row.setScopeId(scopeId);
+        row.setSourceSessionId(candidate.sourceSessionId());
+        row.setSourceMessageId(candidate.sourceMessageId());
+        row.setSourceType(candidate.sourceType());
+        row.setMetadata(candidate.metadata());
+        row.setCreateTime(Timestamp.from(now));
+        row.setUpdateTime(Timestamp.from(now));
+        mapper.insertMemory(row);
+        long id = Objects.requireNonNull(row.getId()).longValue();
         return findById(userId, id).orElseThrow();
     }
 
     Optional<LongTermMemoryRecord> findById(String userId, long id) {
-        return jdbc.query("SELECT * FROM user_memory WHERE user_id = ? AND id = ?", mapper, userId, id).stream().findFirst();
+        return mapper.findById(userId, id).stream().findFirst().map(this::record);
     }
 
     List<LongTermMemoryRecord> list(String userId, String status) {
-        return jdbc.query("SELECT * FROM user_memory WHERE user_id = ? AND status = ? ORDER BY update_time DESC, id DESC", mapper, userId, status);
+        return mapper.list(userId, status).stream().map(this::record).toList();
     }
 
     List<LongTermMemoryRecord> findActiveByIds(String userId, List<Long> ids) {
         if (ids == null || ids.isEmpty()) {
             return List.of();
         }
-        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-        List<Object> args = new ArrayList<>();
-        args.add(userId);
-        args.addAll(ids);
-        return jdbc.query("SELECT * FROM user_memory WHERE user_id = ? AND status = 'ACTIVE' AND id IN (" + placeholders + ")", mapper, args.toArray());
+        return mapper.findActiveByIds(userId, ids).stream().map(this::record).toList();
     }
 
     void markActive(long id, String vectorId, String collectionName) {
-        jdbc.update("UPDATE user_memory SET status = 'ACTIVE', vector_id = ?, collection_name = ?, update_time = ? WHERE id = ?",
-                vectorId, collectionName, Timestamp.from(Instant.now()), id);
+        mapper.markActive(id, vectorId, collectionName, Timestamp.from(Instant.now()));
     }
 
     boolean markDeleted(String userId, long id) {
-        return jdbc.update("UPDATE user_memory SET status = 'DELETED', update_time = ? WHERE user_id = ? AND id = ? AND status <> 'DELETED'",
-                Timestamp.from(Instant.now()), userId, id) > 0;
+        return mapper.markDeleted(userId, id, Timestamp.from(Instant.now())) > 0;
     }
 
     int clear(String userId) {
-        return jdbc.update("UPDATE user_memory SET status = 'DELETED', update_time = ? WHERE user_id = ? AND status = 'ACTIVE'",
-                Timestamp.from(Instant.now()), userId);
+        return mapper.clear(userId, Timestamp.from(Instant.now()));
     }
 
     void touch(List<Long> ids) {
         if (ids == null || ids.isEmpty()) {
             return;
         }
-        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-        List<Object> args = new ArrayList<>();
         Timestamp now = Timestamp.from(Instant.now());
-        args.add(now);
-        args.add(now);
-        args.addAll(ids);
-        jdbc.update("UPDATE user_memory SET access_count = access_count + 1, last_access_time = ?, update_time = ? WHERE id IN (" + placeholders + ")", args.toArray());
+        mapper.touch(ids, now, now);
     }
 
     MemorySetting settings(String userId) {
-        return jdbc.query("SELECT user_id, enable_write, enable_recall FROM user_memory_setting WHERE user_id = ?",
-                (rs, rowNum) -> new MemorySetting(rs.getString("user_id"), rs.getBoolean("enable_write"), rs.getBoolean("enable_recall")), userId)
-                .stream()
+        return mapper.settings(userId).stream()
+                .map(row -> new MemorySetting(stringColumn(row, "user_id"), booleanColumn(row, "enable_write"), booleanColumn(row, "enable_recall")))
                 .findFirst()
                 .orElseGet(() -> {
                     saveSettings(userId, true, true);
@@ -690,20 +592,132 @@ class LongTermMemoryRepository {
 
     void saveSettings(String userId, boolean enableWrite, boolean enableRecall) {
         Timestamp now = Timestamp.from(Instant.now());
-        jdbc.update("""
-                INSERT INTO user_memory_setting(user_id, enable_write, enable_recall, create_time, update_time)
-                VALUES (?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE enable_write = VALUES(enable_write), enable_recall = VALUES(enable_recall), update_time = VALUES(update_time)
-                """, userId, enableWrite, enableRecall, now, now);
+        mapper.saveSettings(userId, enableWrite, enableRecall, now, now);
     }
 
     void log(long memoryId, String action, String operator, String before, String after) {
-        jdbc.update("INSERT INTO user_memory_log(memory_id, action, operator, before_content, after_content, create_time) VALUES (?, ?, ?, ?, ?, ?)",
-                memoryId, action, operator, before, after, Timestamp.from(Instant.now()));
+        mapper.log(memoryId, action, operator, before, after, Timestamp.from(Instant.now()));
     }
 
-    private Instant instant(Timestamp timestamp) {
-        return timestamp == null ? Instant.now() : timestamp.toInstant();
+    private LongTermMemoryRecord record(Map<String, Object> row) {
+        return new LongTermMemoryRecord(
+                longColumn(row, "id"),
+                stringColumn(row, "user_id"),
+                stringColumn(row, "memory_type"),
+                stringColumn(row, "content"),
+                stringColumn(row, "summary"),
+                stringColumn(row, "vector_id"),
+                stringColumn(row, "collection_name"),
+                doubleColumn(row, "importance_score"),
+                doubleColumn(row, "confidence_score"),
+                stringColumn(row, "status"),
+                stringColumn(row, "scope_type"),
+                stringColumn(row, "scope_id"),
+                stringColumn(row, "source_session_id"),
+                stringColumn(row, "source_message_id"),
+                stringColumn(row, "source_type"),
+                intColumn(row, "access_count"),
+                instantColumn(row, "create_time"),
+                instantColumn(row, "update_time")
+        );
+    }
+
+    private String stringColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private long longColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        try {
+            return Long.parseLong(String.valueOf(value));
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private int intColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value));
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private double doubleColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        try {
+            return Double.parseDouble(String.valueOf(value));
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private boolean booleanColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        if (value instanceof Boolean bool) {
+            return bool;
+        }
+        if (value instanceof Number number) {
+            return number.intValue() != 0;
+        }
+        return Boolean.parseBoolean(String.valueOf(value));
+    }
+
+    private Instant instantColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        if (value instanceof Timestamp timestamp) {
+            return timestamp.toInstant();
+        }
+        if (value instanceof java.util.Date date) {
+            return date.toInstant();
+        }
+        try {
+            return Instant.parse(String.valueOf(value));
+        } catch (Exception ignored) {
+            return Instant.now();
+        }
+    }
+
+    private Object columnValue(Map<String, Object> row, String column) {
+        if (row.containsKey(column)) {
+            return row.get(column);
+        }
+        String camelCase = toCamelCase(column);
+        if (row.containsKey(camelCase)) {
+            return row.get(camelCase);
+        }
+        String upperCase = column.toUpperCase(Locale.ROOT);
+        if (row.containsKey(upperCase)) {
+            return row.get(upperCase);
+        }
+        return null;
+    }
+
+    private String toCamelCase(String value) {
+        StringBuilder result = new StringBuilder();
+        boolean upperNext = false;
+        for (char ch : value.toCharArray()) {
+            if (ch == '_') {
+                upperNext = true;
+            } else if (upperNext) {
+                result.append(Character.toUpperCase(ch));
+                upperNext = false;
+            } else {
+                result.append(ch);
+            }
+        }
+        return result.toString();
     }
 }
 

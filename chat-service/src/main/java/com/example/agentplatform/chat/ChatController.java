@@ -27,6 +27,11 @@ class ChatController {
     private final QueryRewriteService queryRewriteService = new QueryRewriteService();
     private final KnowledgeAnswerRouter knowledgeAnswerRouter = new KnowledgeAnswerRouter();
     private final MemoryService memoryService = new MemoryService(memoryStore, sessions);
+    private final LongTermMemoryService longTermMemoryService;
+
+    ChatController(LongTermMemoryService longTermMemoryService) {
+        this.longTermMemoryService = longTermMemoryService;
+    }
 
     @PostMapping("/session")
     ApiResponse<ChatSession> createSession(@RequestBody(required = false) CreateSessionRequest request) {
@@ -45,11 +50,13 @@ class ChatController {
         session.messages().add(userMessage);
         List<ChatMessage> recent = recentMessages(session, 10);
         String rewrittenQuery = queryRewriteService.rewrite(request.content(), recent, session.summary());
-        String answer = knowledgeAnswerRouter.answer(request.content(), rewrittenQuery, session.summary(), recent);
+        List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70);
+        String memoryContext = longTermMemoryService.buildPromptContext(memories);
+        String answer = knowledgeAnswerRouter.answer(request.content(), rewrittenQuery, session.summary(), recent, memoryContext);
         ChatMessage assistantMessage = new ChatMessage(UUID.randomUUID().toString(), "assistant", answer, estimateTokens(answer), false, Map.of("rewrittenQuery", rewrittenQuery), Instant.now());
         session.messages().add(assistantMessage);
         updateSession(session, memoryService.updateSummaryIfNeeded(session));
-        memoryService.saveLongTermMemoryIfUseful(session, request.content());
+        longTermMemoryService.captureAfterChat(session, userMessage.id(), request.content(), answer);
         memoryStore.saveSessions(sessions);
         return ApiResponse.success(assistantMessage);
     }
@@ -59,7 +66,8 @@ class ChatController {
                         @RequestParam(defaultValue = "deepseek") String model) {
         ChatSession session = session(sessionId, "Stream Chat");
         String rewrittenQuery = queryRewriteService.rewrite(content, recentMessages(session, 10), session.summary());
-        String answer = knowledgeAnswerRouter.answer(content, rewrittenQuery, session.summary(), recentMessages(session, 10));
+        List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70);
+        String answer = knowledgeAnswerRouter.answer(content, rewrittenQuery, session.summary(), recentMessages(session, 10), longTermMemoryService.buildPromptContext(memories));
         return Flux.fromArray(answer.split(" "))
                 .delayElements(Duration.ofMillis(80))
                 .map(token -> "data: " + token + "\n\n")
@@ -158,6 +166,11 @@ class MemoryController {
     private final ChatMemoryStore memoryStore = ChatMemoryStore.fromEnv();
     private final Map<String, ChatSession> sessions = new ConcurrentHashMap<>(memoryStore.loadSessions());
     private final MemoryService memoryService = new MemoryService(memoryStore, sessions);
+    private final LongTermMemoryService longTermMemoryService;
+
+    MemoryController(LongTermMemoryService longTermMemoryService) {
+        this.longTermMemoryService = longTermMemoryService;
+    }
 
     @PostMapping("/summary/update")
     ApiResponse<ChatSession> updateSummary(@RequestBody SummaryUpdateRequest request) {
@@ -172,15 +185,54 @@ class MemoryController {
     }
 
     @PostMapping("/long-term/save")
-    ApiResponse<UserMemory> save(@RequestBody LongTermMemorySaveRequest request) {
-        UserMemory memory = new UserMemory(UUID.randomUUID().toString(), "dev-user", request.memoryType() == null ? "preference" : request.memoryType(), request.content(), request.importanceScore(), request.sessionId(), Instant.now());
-        memoryStore.saveMemory(memory);
-        return ApiResponse.success(memory);
+    ApiResponse<LongTermMemoryView> save(@RequestBody LongTermMemorySaveRequest request) {
+        return ApiResponse.success(longTermMemoryService.saveManual(request));
     }
 
     @PostMapping("/long-term/search")
-    ApiResponse<List<UserMemory>> search(@RequestBody LongTermMemorySearchRequest request) {
-        return ApiResponse.success(memoryService.searchLongTermMemory(request.query(), request.topK()));
+    ApiResponse<List<LongTermMemoryHit>> search(@RequestBody LongTermMemorySearchRequest request) {
+        return ApiResponse.success(longTermMemoryService.search(request));
+    }
+
+    @GetMapping("/list")
+    ApiResponse<List<LongTermMemoryView>> list() {
+        return ApiResponse.success(longTermMemoryService.listActive());
+    }
+
+    @PostMapping("/save")
+    ApiResponse<LongTermMemoryView> saveMemory(@RequestBody LongTermMemorySaveRequest request) {
+        return ApiResponse.success(longTermMemoryService.saveManual(request));
+    }
+
+    @PostMapping("/search")
+    ApiResponse<List<LongTermMemoryHit>> searchMemory(@RequestBody LongTermMemorySearchRequest request) {
+        return ApiResponse.success(longTermMemoryService.search(request));
+    }
+
+    @DeleteMapping("/{memoryId}")
+    ApiResponse<Map<String, Object>> delete(@PathVariable("memoryId") long memoryId) {
+        boolean deleted = longTermMemoryService.delete(memoryId);
+        return ApiResponse.success(Map.of("memoryId", memoryId, "deleted", deleted));
+    }
+
+    @PostMapping("/clear")
+    ApiResponse<MemoryClearResult> clear() {
+        return ApiResponse.success(new MemoryClearResult(longTermMemoryService.clear()));
+    }
+
+    @GetMapping("/settings")
+    ApiResponse<MemorySetting> settings() {
+        return ApiResponse.success(longTermMemoryService.settings());
+    }
+
+    @PostMapping("/settings")
+    ApiResponse<MemorySetting> updateSettings(@RequestBody MemorySettingRequest request) {
+        return ApiResponse.success(longTermMemoryService.updateSettings(request));
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    ApiResponse<Void> badRequest(IllegalArgumentException exception) {
+        return ApiResponse.failure(exception.getMessage());
     }
 }
 
@@ -472,11 +524,34 @@ class KnowledgeAnswerRouter {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final String ragBaseUrl = System.getenv().getOrDefault("RAG_BASE_URL", "http://rag-service:8083/api/rag").trim();
 
-    String answer(String originalQuestion, String rewrittenQuery, String summary, List<ChatMessage> recentMessages) {
+    String answer(String originalQuestion, String rewrittenQuery, String summary, List<ChatMessage> recentMessages, String memoryContext) {
         if (originalQuestion == null || originalQuestion.isBlank()) {
             return UNKNOWN_ANSWER;
         }
-        return queryKnowledgeBase(originalQuestion, rewrittenQuery, summary, recentMessages).orElse(UNKNOWN_ANSWER);
+        Optional<String> knowledgeAnswer = queryKnowledgeBase(originalQuestion, rewrittenQuery, summary, recentMessages);
+        if (knowledgeAnswer.isPresent()) {
+            return knowledgeAnswer.get();
+        }
+        if (memoryContext != null && !memoryContext.isBlank()) {
+            return new ModelRouter().chat("deepseek", buildMemoryPrompt(originalQuestion, rewrittenQuery, summary, recentMessages, memoryContext));
+        }
+        return UNKNOWN_ANSWER;
+    }
+
+    private String buildMemoryPrompt(String originalQuestion, String rewrittenQuery, String summary, List<ChatMessage> recentMessages, String memoryContext) {
+        StringBuilder prompt = new StringBuilder();
+        prompt.append("你是企业级 AI Agent 平台中的中文助手。\n");
+        prompt.append("请优先根据长期记忆回答用户偏好、项目背景、长期约束类问题；不要把长期记忆伪装成知识库事实。\n");
+        if (summary != null && !summary.isBlank()) {
+            prompt.append("\n【会话摘要】\n").append(summary).append('\n');
+        }
+        prompt.append("\n").append(memoryContext).append('\n');
+        if (recentMessages != null && !recentMessages.isEmpty()) {
+            prompt.append("\n【最近消息】\n");
+            recentMessages.stream().limit(8).forEach(message -> prompt.append(message.role()).append(": ").append(message.content()).append('\n'));
+        }
+        prompt.append("\n【当前问题】\n").append(rewrittenQuery == null || rewrittenQuery.isBlank() ? originalQuestion : rewrittenQuery);
+        return prompt.toString();
     }
 
     private Optional<String> queryKnowledgeBase(String originalQuestion, String rewrittenQuery, String summary, List<ChatMessage> recentMessages) {
@@ -613,7 +688,7 @@ class ModelRouter {
         StringBuilder answer = new StringBuilder();
         answer.append("DeepSeek 优先、Qwen 兜底调用已启用，但当前模型服务暂时不可用。\n\n");
         answer.append("你刚才的问题是：").append(question).append("\n\n");
-        answer.append("这个平台当前已启动网关、认证、聊天、RAG、Agent、工作流、图片、模型服务和 Python Agent。");
+        answer.append("这个平台当前已启动网关、认证、聊天、RAG、Agent、图片、模型服务和 Python Agent。");
         answer.append("配置 DEEPSEEK_API_KEY 和 QWEN_API_KEY 后，聊天模式会先调用 DeepSeek，失败后自动调用 Qwen。");
         return answer.toString();
     }

@@ -257,10 +257,23 @@ button {
   min-height: 0;
 }
 
+.memory-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 380px) minmax(360px, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
+  gap: 16px;
+  min-height: 0;
+}
+
 .upload-form,
 .query-form,
+.memory-save-form,
+.memory-search-form,
 .knowledge-docs,
-.knowledge-answer {
+.knowledge-answer,
+.memory-settings,
+.memory-list-panel,
+.memory-result-panel {
   align-content: start;
   min-width: 0;
 }
@@ -289,7 +302,10 @@ button {
 }
 
 .knowledge-docs,
-.knowledge-answer {
+.knowledge-answer,
+.memory-settings,
+.memory-list-panel,
+.memory-result-panel {
   display: grid;
   gap: 12px;
   padding: 16px;
@@ -319,6 +335,31 @@ button {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
+.memory-save-form {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+}
+
+.memory-search-form {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.memory-settings {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.memory-list-panel {
+  grid-column: 1;
+  grid-row: 3;
+}
+
+.memory-result-panel {
+  grid-column: 2;
+  grid-row: 3;
+}
+
 .section-head {
   display: flex;
   align-items: center;
@@ -332,12 +373,14 @@ h3 {
 }
 
 .document-list,
+.memory-list,
 .answer-box {
   min-height: 0;
   overflow: auto;
 }
 
 .document-item,
+.memory-item,
 .source-item {
   display: grid;
   gap: 5px;
@@ -353,17 +396,44 @@ h3 {
   column-gap: 10px;
 }
 
-.document-main {
+.memory-item {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 10px;
+}
+
+.document-main,
+.memory-main {
   display: grid;
   gap: 5px;
   min-width: 0;
 }
 
 .document-main strong,
-.document-main span {
+.document-main span,
+.memory-main strong,
+.memory-main span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.memory-main p {
+  margin: 0;
+  color: #24343a;
+  line-height: 1.55;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #3f5962;
+}
+
+.toggle-row input {
+  width: 18px;
+  height: 18px;
 }
 
 .icon-button.danger-button {
@@ -379,11 +449,13 @@ h3 {
 }
 
 .document-item + .document-item,
+.memory-item + .memory-item,
 .source-item + .source-item {
   margin-top: 10px;
 }
 
 .document-item span,
+.memory-item span,
 .source-item span {
   color: #58717a;
   font-size: 13px;
@@ -456,6 +528,7 @@ h3 {
   header,
   .split,
   .knowledge-layout,
+  .memory-layout,
   .grid-form,
   .composer {
     grid-template-columns: 1fr;
@@ -464,7 +537,12 @@ h3 {
   .upload-form,
   .query-form,
   .knowledge-docs,
-  .knowledge-answer {
+  .knowledge-answer,
+  .memory-save-form,
+  .memory-search-form,
+  .memory-settings,
+  .memory-list-panel,
+  .memory-result-panel {
     grid-column: auto;
     grid-row: auto;
   }

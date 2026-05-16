@@ -1,6 +1,6 @@
 # 企业级 AI Agent 平台
 
-基于 PRD 创建的本地工程骨架，覆盖 AI 对话、RAG、Agent、工作流、文生图、多模型管理、认证与网关模块。
+基于 PRD 创建的本地工程骨架，覆盖 AI 对话、RAG、Agent、文生图、多模型管理、认证与网关模块。工作流功能当前不做，相关后端模块已移除。
 
 ## 目录
 
@@ -9,7 +9,6 @@
 - `chat-service`: 会话管理、上下文拼接、SSE 流式聊天
 - `rag-service`: 文档切片与知识库问答演示
 - `agent-service`: Java 到 Python Agent 的代理服务
-- `workflow-service`: DAG 工作流执行顺序校验
 - `image-service`: 文生图任务队列入口
 - `model-service`: 模型列表与场景路由
 - `python-agent`: FastAPI Agent 服务，含 Plan & Execute/ReAct 和工具调用
@@ -85,7 +84,6 @@ export BGE_DIMENSIONS=512
 - Auth Service: `http://localhost:8081`
 - Chat Service: `http://localhost:8082`
 - RAG Service: `http://localhost:8083`
-- Workflow Service: `http://localhost:8084`
 - Agent Service: `http://localhost:8085`
 - Image Service: `http://localhost:8086`
 - Model Service: `http://localhost:8087`
@@ -101,7 +99,6 @@ export BGE_DIMENSIONS=512
 - `POST /api/rag/documents`
 - `POST /api/rag/query`
 - `POST /api/agents/execute`
-- `POST /api/workflows/execute`
 - `POST /api/images/generate`
 - `GET /api/models`
 

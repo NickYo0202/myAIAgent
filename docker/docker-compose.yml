@@ -115,10 +115,31 @@ services:
       CHAT_MEMORY_PATH: ${CHAT_MEMORY_PATH:-/data/chat}
       MEMORY_RECENT_MESSAGE_LIMIT: ${MEMORY_RECENT_MESSAGE_LIMIT:-10}
       MEMORY_SUMMARY_TRIGGER_TOKENS: ${MEMORY_SUMMARY_TRIGGER_TOKENS:-6000}
+      SPRING_DATASOURCE_URL: ${CHAT_SPRING_DATASOURCE_URL:-jdbc:mysql://mysql:3306/agent_platform?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+      SPRING_DATASOURCE_USERNAME: ${CHAT_SPRING_DATASOURCE_USERNAME:-root}
+      SPRING_DATASOURCE_PASSWORD: ${CHAT_SPRING_DATASOURCE_PASSWORD:-agent_root}
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
+      AGENT_MEMORY_ENABLED: ${AGENT_MEMORY_ENABLED:-true}
+      AGENT_MEMORY_DEFAULT_USER_ID: ${AGENT_MEMORY_DEFAULT_USER_ID:-dev-user}
+      AGENT_MEMORY_TOP_K: ${AGENT_MEMORY_TOP_K:-5}
+      AGENT_MEMORY_MIN_SCORE: ${AGENT_MEMORY_MIN_SCORE:-0.70}
+      AGENT_MEMORY_DUPLICATE_SCORE: ${AGENT_MEMORY_DUPLICATE_SCORE:-0.92}
+      AGENT_MEMORY_COLLECTION: ${AGENT_MEMORY_COLLECTION:-user_memory_vector}
+      AGENT_MEMORY_EMBEDDING_PROVIDER: ${AGENT_MEMORY_EMBEDDING_PROVIDER:-bge}
+      BGE_BASE_URL: ${BGE_BASE_URL:-http://bge-service/v1}
+      BGE_API_KEY: ${BGE_API_KEY:-}
+      BGE_MODEL: ${BGE_MODEL:-bge-small-zh-v1.5}
+      BGE_DIMENSIONS: ${BGE_DIMENSIONS:-512}
+      MILVUS_URI: ${MILVUS_URI:-http://milvus:19530}
+      MILVUS_TOKEN: ${MILVUS_TOKEN:-}
     volumes:
       - chat-data:/data/chat
     ports:
       - "8082:8082"
+    depends_on:
+      - mysql
+      - milvus
+      - bge-service
 
   rag-service:
     build:
@@ -145,24 +166,24 @@ services:
       BGE_DIMENSIONS: ${BGE_DIMENSIONS:-512}
       RAG_METADATA_PATH: ${RAG_METADATA_PATH:-/data/rag/documents.json}
       RAG_CHUNKS_PATH: ${RAG_CHUNKS_PATH:-/data/rag/chunks.json}
+      RAG_STORAGE: ${RAG_STORAGE:-mysql}
+      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:-jdbc:mysql://mysql:3306/agent_platform?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-root}
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:-agent_root}
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
+      RAG_CHUNK_SIZE: ${RAG_CHUNK_SIZE:-512}
+      RAG_CHUNK_OVERLAP: ${RAG_CHUNK_OVERLAP:-80}
+      RAG_HYBRID_DENSE_WEIGHT: ${RAG_HYBRID_DENSE_WEIGHT:-0.65}
+      RAG_HYBRID_BM25_WEIGHT: ${RAG_HYBRID_BM25_WEIGHT:-0.35}
       RAG_MIN_SCORE: ${RAG_MIN_SCORE:-0.65}
-      RAG_ANSWER_MODE: ${RAG_ANSWER_MODE:-extractive}
     volumes:
       - rag-data:/data/rag
     ports:
       - "8083:8083"
     depends_on:
+      - mysql
       - milvus
       - bge-service
-
-  workflow-service:
-    build:
-      context: ..
-      dockerfile: Dockerfile.service
-      args:
-        SERVICE: workflow-service
-    ports:
-      - "8084:8084"
 
   agent-service:
     build:
@@ -212,7 +233,6 @@ services:
       - auth-service
       - chat-service
       - rag-service
-      - workflow-service
       - agent-service
       - image-service
       - model-service

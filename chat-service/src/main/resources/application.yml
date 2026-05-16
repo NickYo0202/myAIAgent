@@ -1,2 +1,30 @@
 server:
   port: 8082
+
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://mysql:3306/agent_platform?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+    username: ${SPRING_DATASOURCE_USERNAME:root}
+    password: ${SPRING_DATASOURCE_PASSWORD:agent_root}
+    driver-class-name: ${SPRING_DATASOURCE_DRIVER_CLASS_NAME:com.mysql.cj.jdbc.Driver}
+
+agent:
+  memory:
+    enabled: ${AGENT_MEMORY_ENABLED:true}
+    default-user-id: ${AGENT_MEMORY_DEFAULT_USER_ID:dev-user}
+    default-scope-type: ${AGENT_MEMORY_DEFAULT_SCOPE_TYPE:USER}
+    default-scope-id: ${AGENT_MEMORY_DEFAULT_SCOPE_ID:default}
+    top-k: ${AGENT_MEMORY_TOP_K:5}
+    min-score: ${AGENT_MEMORY_MIN_SCORE:0.70}
+    duplicate-score: ${AGENT_MEMORY_DUPLICATE_SCORE:0.92}
+    max-tokens: ${AGENT_MEMORY_MAX_TOKENS:1000}
+    collection-name: ${AGENT_MEMORY_COLLECTION:user_memory_vector}
+    embedding:
+      provider: ${AGENT_MEMORY_EMBEDDING_PROVIDER:bge}
+      base-url: ${BGE_BASE_URL:http://bge-service/v1}
+      api-key: ${BGE_API_KEY:}
+      model: ${BGE_MODEL:bge-small-zh-v1.5}
+      dimensions: ${BGE_DIMENSIONS:512}
+    milvus:
+      uri: ${MILVUS_URI:http://milvus:19530}
+      token: ${MILVUS_TOKEN:}

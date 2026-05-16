@@ -25,6 +25,8 @@ import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.annotation.Bean;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.bind.annotation.*;
@@ -39,17 +41,28 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.sql.Timestamp;
 import java.text.BreakIterator;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
+import javax.sql.DataSource;
 
 @SpringBootApplication
 public class RagApplication {
     public static void main(String[] args) {
         SpringApplication.run(RagApplication.class, args);
+    }
+
+    @Bean
+    RagRuntime ragRuntime(DataSource dataSource, @Value("${rag.answer.mode:llm}") String answerMode) {
+        return RagRuntime.fromEnv(dataSource, answerMode);
     }
 }
 
@@ -57,9 +70,13 @@ public class RagApplication {
 @RequestMapping("/api/rag")
 class RagController {
     private final DocumentParser documentParser = new DocumentParser();
-    private final RagRuntime ragRuntime = RagRuntime.fromEnv();
-    private final KnowledgeBase knowledgeBase = ragRuntime.knowledgeBase();
-    private final RagAnswerGenerator answerGenerator = new RagAnswerGenerator();
+    private final KnowledgeBase knowledgeBase;
+    private final RagAnswerGenerator answerGenerator;
+
+    RagController(RagRuntime ragRuntime) {
+        this.knowledgeBase = ragRuntime.knowledgeBase();
+        this.answerGenerator = new RagAnswerGenerator(ragRuntime.answerMode());
+    }
 
     @PostMapping("/documents")
     ApiResponse<DocumentIngestResult> ingestText(@RequestBody DocumentIngestRequest request) {
@@ -104,6 +121,21 @@ class RagController {
         return ApiResponse.success(knowledgeBase.evaluate(request));
     }
 
+    @PostMapping("/eval/datasets")
+    ApiResponse<RagEvalDataset> createDataset(@RequestBody RagEvalDatasetCreateRequest request) {
+        return ApiResponse.success(knowledgeBase.createDataset(request));
+    }
+
+    @GetMapping("/eval/datasets")
+    ApiResponse<List<RagEvalDataset>> datasets() {
+        return ApiResponse.success(knowledgeBase.datasets());
+    }
+
+    @GetMapping("/eval/datasets/{datasetId}/questions")
+    ApiResponse<List<RagEvalQuestion>> datasetQuestions(@PathVariable("datasetId") String datasetId) {
+        return ApiResponse.success(knowledgeBase.datasetQuestions(datasetId));
+    }
+
     @DeleteMapping("/documents/{documentId}")
     ApiResponse<DocumentDeleteResult> deleteDocument(@PathVariable("documentId") String documentId) {
         return ApiResponse.success(knowledgeBase.delete(documentId));
@@ -114,8 +146,11 @@ class RagController {
         int topK = request.topK() <= 0 ? 5 : Math.min(request.topK(), 12);
         RetrieveRequest retrieveRequest = new RetrieveRequest(null, "default", null, request.question(), request.question(), 20, 20, topK);
         List<ChunkHit> hits = knowledgeBase.retrieve(retrieveRequest);
-        List<KnowledgeChunk> sources = hits.stream().map(ChunkHit::toKnowledgeChunk).toList();
-        String answer = hits.isEmpty()
+        ResumeAnswerIntent intent = ResumeAnswerIntent.detect(request.question());
+        List<KnowledgeChunk> sources = intent == ResumeAnswerIntent.GENERIC_KB_ANSWER
+                ? hits.stream().map(ChunkHit::toKnowledgeChunk).toList()
+                : knowledgeBase.allChunks();
+        String answer = hits.isEmpty() && intent == ResumeAnswerIntent.GENERIC_KB_ANSWER
                 ? "根据当前知识库资料，暂未查询到足够相关的信息。"
                 : answerGenerator.generate(request.question(), sources);
         GroundingCheckResult grounding = new GroundingChecker().check(new GroundingCheckRequest(request.question(), answer, sources));
@@ -157,12 +192,14 @@ class AnswerGroundingController {
 
 class RagRuntime {
     private final KnowledgeBase knowledgeBase;
+    private final String answerMode;
 
-    private RagRuntime(KnowledgeBase knowledgeBase) {
+    private RagRuntime(KnowledgeBase knowledgeBase, String answerMode) {
         this.knowledgeBase = knowledgeBase;
+        this.answerMode = answerMode == null || answerMode.isBlank() ? "llm" : answerMode.trim();
     }
 
-    static RagRuntime fromEnv() {
+    static RagRuntime fromEnv(DataSource dataSource, String answerMode) {
         EmbeddingModel localEmbedding = new LocalEmbeddingModel();
         EmbeddingModel embeddingModel = "bge".equalsIgnoreCase(envOrDefault("RAG_EMBEDDING_PROVIDER", "local"))
                 ? new FallbackEmbeddingModel(new BgeEmbeddingModel(), localEmbedding)
@@ -171,16 +208,44 @@ class RagRuntime {
         VectorStore vectorStore = "milvus".equalsIgnoreCase(envOrDefault("RAG_VECTOR_STORE", "local"))
                 ? new FallbackVectorStore(new MilvusVectorStore(embeddingModel.dimensions()), fallbackStore)
                 : fallbackStore;
-        return new RagRuntime(new KnowledgeBase(new Chunker(), embeddingModel, vectorStore, DocumentCatalog.fromEnv(), ChunkCatalog.fromEnv(), doubleEnvOrDefault("RAG_MIN_SCORE", 0.65)));
+        return new RagRuntime(new KnowledgeBase(
+                new Chunker(),
+                embeddingModel,
+                vectorStore,
+                DocumentCatalog.fromEnv(dataSource),
+                ChunkCatalog.fromEnv(dataSource),
+                EvalCatalog.fromEnv(dataSource),
+                intEnvOrDefault("RAG_CHUNK_SIZE", 512),
+                intEnvOrDefault("RAG_CHUNK_OVERLAP", 80),
+                doubleEnvOrDefault("RAG_HYBRID_DENSE_WEIGHT", 0.65),
+                doubleEnvOrDefault("RAG_HYBRID_BM25_WEIGHT", 0.35),
+                doubleEnvOrDefault("RAG_MIN_SCORE", 0.65)
+        ), answerMode);
     }
 
     KnowledgeBase knowledgeBase() {
         return knowledgeBase;
     }
 
+    String answerMode() {
+        return answerMode;
+    }
+
     private static String envOrDefault(String name, String fallback) {
         String value = Optional.ofNullable(System.getenv(name)).orElse("").trim();
         return value.isBlank() ? fallback : value;
+    }
+
+    private static int intEnvOrDefault(String name, int fallback) {
+        String value = Optional.ofNullable(System.getenv(name)).orElse("").trim();
+        if (value.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException exception) {
+            return fallback;
+        }
     }
 
     private static double doubleEnvOrDefault(String name, double fallback) {
@@ -203,35 +268,64 @@ class KnowledgeBase {
     private final VectorStore vectorStore;
     private final DocumentCatalog documentCatalog;
     private final ChunkCatalog chunkCatalog;
+    private final EvalCatalog evalCatalog;
     private final Map<String, KnowledgeChunk> chunks = new ConcurrentHashMap<>();
-    private final SimpleReranker reranker = new SimpleReranker();
+    private final Bm25Index bm25Index = new Bm25Index();
+    private final int chunkSize;
+    private final int chunkOverlap;
+    private final double denseWeight;
+    private final double bm25Weight;
     private final double minScore;
 
-    KnowledgeBase(Chunker chunker, EmbeddingModel embeddingModel, VectorStore vectorStore, DocumentCatalog documentCatalog, ChunkCatalog chunkCatalog, double minScore) {
+    KnowledgeBase(Chunker chunker, EmbeddingModel embeddingModel, VectorStore vectorStore, DocumentCatalog documentCatalog, ChunkCatalog chunkCatalog, EvalCatalog evalCatalog, int chunkSize, int chunkOverlap, double denseWeight, double bm25Weight, double minScore) {
         this.chunker = chunker;
         this.embeddingModel = embeddingModel;
         this.vectorStore = vectorStore;
         this.documentCatalog = documentCatalog;
         this.chunkCatalog = chunkCatalog;
+        this.evalCatalog = evalCatalog;
+        this.chunkSize = Math.max(120, chunkSize);
+        this.chunkOverlap = Math.max(0, Math.min(chunkOverlap, this.chunkSize / 2));
+        this.denseWeight = denseWeight;
+        this.bm25Weight = bm25Weight;
         this.minScore = minScore;
         restoreDocuments();
         restoreChunks();
+        bm25Index.rebuild(chunks.values());
     }
 
     DocumentIngestResult ingest(DocumentSource source) {
-        List<String> texts = chunker.split(source.content(), 512, 50);
+        List<ChunkDraft> drafts = chunker.split(source, chunkSize, chunkOverlap);
         List<String> chunkIds = new ArrayList<>();
-        for (int i = 0; i < texts.size(); i++) {
+        for (int i = 0; i < drafts.size(); i++) {
+            ChunkDraft draft = drafts.get(i);
             String chunkId = UUID.randomUUID().toString();
-            KnowledgeChunk chunk = new KnowledgeChunk(chunkId, source.id(), source.name(), i + 1, texts.get(i), 0.0);
-            vectorStore.add(chunk, embeddingModel.embed(texts.get(i)));
+            KnowledgeChunk chunk = new KnowledgeChunk(
+                    chunkId,
+                    source.id(),
+                    "default",
+                    source.name(),
+                    draft.title(),
+                    draft.section(),
+                    draft.page(),
+                    i + 1,
+                    draft.content(),
+                    draft.tags(),
+                    draft.tokenCount(),
+                    draft.metadata(),
+                    chunkId,
+                    "",
+                    0.0
+            );
+            vectorStore.add(chunk, embeddingModel.embed(draft.content()));
             chunks.put(chunkId, chunk);
             chunkIds.add(chunkId);
         }
-        documents.put(source.id(), new DocumentSummary(source.id(), source.name(), source.contentType(), texts.size(), source.createTime()));
+        documents.put(source.id(), new DocumentSummary(source.id(), source.name(), source.contentType(), drafts.size(), source.createTime()));
+        bm25Index.rebuild(chunks.values());
         persistDocuments();
         persistChunks();
-        return new DocumentIngestResult(source.id(), source.name(), texts.size(), chunkIds);
+        return new DocumentIngestResult(source.id(), source.name(), drafts.size(), chunkIds);
     }
 
     List<ChunkHit> retrieve(RetrieveRequest request) {
@@ -245,14 +339,14 @@ class KnowledgeBase {
         Map<String, MutableChunkHit> merged = new LinkedHashMap<>();
         for (KnowledgeChunk chunk : search(query, vectorTopN)) {
             MutableChunkHit hit = merged.computeIfAbsent(chunk.id(), id -> MutableChunkHit.from(chunk));
-            hit.vectorScore = Math.max(hit.vectorScore, chunk.score());
+            hit.vectorScore = Math.max(hit.vectorScore, normalizeScore(chunk.score()));
         }
-        for (ChunkHit keywordHit : keywordSearch(query, keywordTopN)) {
-            MutableChunkHit hit = merged.computeIfAbsent(keywordHit.chunkId(), id -> MutableChunkHit.from(keywordHit.toKnowledgeChunk()));
-            hit.keywordScore = Math.max(hit.keywordScore, keywordHit.keywordScore());
+        for (ChunkHit bm25Hit : bm25Search(query, keywordTopN)) {
+            MutableChunkHit hit = merged.computeIfAbsent(bm25Hit.chunkId(), id -> MutableChunkHit.from(bm25Hit.toKnowledgeChunk()));
+            hit.keywordScore = Math.max(hit.keywordScore, bm25Hit.keywordScore());
         }
         return merged.values().stream()
-                .map(hit -> hit.toHit(query))
+                .map(hit -> hit.toHit(query, denseWeight, bm25Weight))
                 .filter(hit -> hit.rerankScore() >= minScore)
                 .sorted(Comparator.comparingDouble(ChunkHit::rerankScore).reversed())
                 .limit(finalTopK)
@@ -265,7 +359,7 @@ class KnowledgeBase {
         }
         int limit = Math.min(positiveOrDefault(finalTopK, 5), inputChunks.size());
         return inputChunks.stream()
-                .map(hit -> MutableChunkHit.from(hit.toKnowledgeChunk()).withScores(hit.vectorScore(), hit.keywordScore()).toHit(query))
+                .map(hit -> MutableChunkHit.from(hit.toKnowledgeChunk()).withScores(hit.vectorScore(), hit.keywordScore()).toHit(query, denseWeight, bm25Weight))
                 .sorted(Comparator.comparingDouble(ChunkHit::rerankScore).reversed())
                 .limit(limit)
                 .toList();
@@ -273,6 +367,9 @@ class KnowledgeBase {
 
     RagEvaluationResult evaluate(RagEvaluationRequest request) {
         List<RagEvalQuestion> questions = request.questions() == null ? List.of() : request.questions();
+        if (questions.isEmpty() && request.datasetId() != null && !request.datasetId().isBlank()) {
+            questions = evalCatalog.questions(request.datasetId());
+        }
         if (questions.isEmpty()) {
             return new RagEvaluationResult(0, 0, 0, 0, List.of());
         }
@@ -296,16 +393,30 @@ class KnowledgeBase {
                     }
                 }
             }
-            if (hit) {
+            boolean keywordHit = expected.isEmpty() && question.answerKeywords() != null && !question.answerKeywords().isEmpty()
+                    && hits.stream().anyMatch(result -> question.answerKeywords().stream().anyMatch(keyword -> result.content().contains(keyword)));
+            if (hit || keywordHit) {
                 hitCount++;
-                reciprocalRankSum += 1.0 / firstRank;
+                reciprocalRankSum += firstRank == 0 ? 1.0 : 1.0 / firstRank;
             }
-            double recall = expected.isEmpty() ? 0 : (double) matched / expected.size();
+            double recall = expected.isEmpty() ? (keywordHit ? 1.0 : 0.0) : (double) matched / expected.size();
             recallSum += recall;
-            items.add(new RagEvaluationItem(question.question(), hit, firstRank, recall, hits.stream().map(ChunkHit::chunkId).toList()));
+            items.add(new RagEvaluationItem(question.question(), hit || keywordHit, firstRank, recall, hits.stream().map(ChunkHit::chunkId).toList()));
         }
         int total = questions.size();
         return new RagEvaluationResult(total, (double) hitCount / total, recallSum / total, reciprocalRankSum / total, items);
+    }
+
+    RagEvalDataset createDataset(RagEvalDatasetCreateRequest request) {
+        return evalCatalog.createDataset(blankToDefault(request.kbId(), "default"), blankToDefault(request.name(), "未命名评测集"), blankToDefault(request.description(), ""), request.questions());
+    }
+
+    List<RagEvalDataset> datasets() {
+        return evalCatalog.datasets();
+    }
+
+    List<RagEvalQuestion> datasetQuestions(String datasetId) {
+        return evalCatalog.questions(datasetId);
     }
 
     List<KnowledgeChunk> search(String question, int topK) {
@@ -315,6 +426,7 @@ class KnowledgeBase {
         Set<String> activeDocumentIds = new HashSet<>(documents.keySet());
         return vectorStore.search(question, embeddingModel.embed(question), Math.max(topK * 5, topK))
                 .stream()
+                .map(chunk -> chunks.getOrDefault(chunk.id(), chunk).withScore(chunk.score()))
                 .filter(chunk -> activeDocumentIds.contains(chunk.documentId()))
                 .limit(topK)
                 .toList();
@@ -323,6 +435,14 @@ class KnowledgeBase {
     List<DocumentSummary> documents() {
         return documents.values().stream()
                 .sorted(Comparator.comparing(DocumentSummary::createTime).reversed())
+                .toList();
+    }
+
+    List<KnowledgeChunk> allChunks() {
+        Set<String> activeDocumentIds = new HashSet<>(documents.keySet());
+        return chunks.values().stream()
+                .filter(chunk -> activeDocumentIds.contains(chunk.documentId()))
+                .sorted(Comparator.comparing(KnowledgeChunk::source).thenComparingInt(KnowledgeChunk::chunkIndex))
                 .toList();
     }
 
@@ -337,47 +457,26 @@ class KnowledgeBase {
         vectorStore.deleteByDocumentId(documentId);
         documents.remove(documentId);
         chunks.entrySet().removeIf(entry -> entry.getValue().documentId().equals(documentId));
+        bm25Index.rebuild(chunks.values());
         persistDocuments();
         persistChunks();
         return new DocumentDeleteResult(documentId, existing.name(), existing.chunkCount());
     }
 
-    private List<ChunkHit> keywordSearch(String query, int topK) {
+    private List<ChunkHit> bm25Search(String query, int topK) {
         Set<String> activeDocumentIds = new HashSet<>(documents.keySet());
-        List<String> queryTokens = Tokenizer.tokens(query);
-        if (queryTokens.isEmpty()) {
-            return List.of();
-        }
-        return chunks.values().stream()
+        return bm25Index.search(query, topK).stream()
+                .map(hit -> hit.chunk().withScore(hit.score()))
                 .filter(chunk -> activeDocumentIds.contains(chunk.documentId()))
-                .map(chunk -> {
-                    double score = keywordScore(query, queryTokens, chunk.content());
-                    return new ChunkHit(chunk.id(), chunk.documentId(), "default", chunk.content(), chunk.source(), "", 0, chunk.chunkIndex(), 0, score, score);
-                })
-                .filter(hit -> hit.keywordScore() > 0)
-                .sorted(Comparator.comparingDouble(ChunkHit::keywordScore).reversed())
-                .limit(topK)
+                .map(chunk -> new ChunkHit(chunk.id(), chunk.documentId(), chunk.kbId(), chunk.content(), chunk.source(), chunk.section(), chunk.page(), chunk.chunkIndex(), 0, chunk.score(), chunk.score()))
                 .toList();
     }
 
-    private double keywordScore(String query, List<String> queryTokens, String content) {
-        List<String> terms = KeywordTerms.extract(query);
-        if (terms.isEmpty()) {
+    private double normalizeScore(double score) {
+        if (Double.isNaN(score) || Double.isInfinite(score)) {
             return 0;
         }
-        String normalizedContent = content.toLowerCase(Locale.ROOT);
-        String compactContent = normalizedContent.replaceAll("\\s+", "");
-        List<String> matchedTerms = terms.stream()
-                .filter(term -> normalizedContent.contains(term) || compactContent.contains(term.replaceAll("\\s+", "")))
-                .toList();
-        if (matchedTerms.isEmpty()) {
-            return 0;
-        }
-        double coverage = (double) matchedTerms.size() / terms.size();
-        double importantTermBoost = matchedTerms.stream().anyMatch(term -> term.length() >= 2) ? 0.72 : 0;
-        String normalizedQuery = query.toLowerCase(Locale.ROOT);
-        double exactBoost = normalizedContent.contains(normalizedQuery) || compactContent.contains(normalizedQuery.replaceAll("\\s+", "")) ? 0.35 : 0;
-        return Math.min(1.0, Math.max(coverage, importantTermBoost) + exactBoost);
+        return Math.max(0, Math.min(1, score));
     }
 
     private String expandQuery(String query) {
@@ -405,6 +504,10 @@ class KnowledgeBase {
             return first.trim();
         }
         return second == null ? "" : second.trim();
+    }
+
+    private String blankToDefault(String value, String fallback) {
+        return value == null || value.isBlank() ? fallback : value.trim();
     }
 
     private int positiveOrDefault(Integer value, int fallback) {
@@ -482,17 +585,22 @@ class DocumentParser {
 class DocumentCatalog {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Path path;
+    private final RagMysql mysql;
 
-    private DocumentCatalog(Path path) {
+    private DocumentCatalog(Path path, RagMysql mysql) {
         this.path = path;
+        this.mysql = mysql;
     }
 
-    static DocumentCatalog fromEnv() {
+    static DocumentCatalog fromEnv(DataSource dataSource) {
         String value = Optional.ofNullable(System.getenv("RAG_METADATA_PATH")).orElse("/data/rag/documents.json").trim();
-        return new DocumentCatalog(Path.of(value.isBlank() ? "/data/rag/documents.json" : value));
+        return new DocumentCatalog(Path.of(value.isBlank() ? "/data/rag/documents.json" : value), RagMysql.fromEnv(dataSource));
     }
 
     List<DocumentSummary> load() {
+        if (mysql.enabled()) {
+            return mysql.loadDocuments();
+        }
         if (!Files.exists(path)) {
             return List.of();
         }
@@ -517,6 +625,10 @@ class DocumentCatalog {
     }
 
     void save(List<DocumentSummary> documents) {
+        if (mysql.enabled()) {
+            mysql.replaceDocuments(documents);
+            return;
+        }
         try {
             Files.createDirectories(path.getParent());
             List<Map<String, Object>> rows = documents.stream()
@@ -560,21 +672,25 @@ class DocumentCatalog {
     }
 }
 
-
 class ChunkCatalog {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Path path;
+    private final RagMysql mysql;
 
-    private ChunkCatalog(Path path) {
+    private ChunkCatalog(Path path, RagMysql mysql) {
         this.path = path;
+        this.mysql = mysql;
     }
 
-    static ChunkCatalog fromEnv() {
+    static ChunkCatalog fromEnv(DataSource dataSource) {
         String value = Optional.ofNullable(System.getenv("RAG_CHUNKS_PATH")).orElse("/data/rag/chunks.json").trim();
-        return new ChunkCatalog(Path.of(value.isBlank() ? "/data/rag/chunks.json" : value));
+        return new ChunkCatalog(Path.of(value.isBlank() ? "/data/rag/chunks.json" : value), RagMysql.fromEnv(dataSource));
     }
 
     List<KnowledgeChunk> load() {
+        if (mysql.enabled()) {
+            return mysql.loadChunks();
+        }
         if (!Files.exists(path)) {
             return List.of();
         }
@@ -589,7 +705,23 @@ class ChunkCatalog {
                 if (id.isBlank() || documentId.isBlank() || content.isBlank()) {
                     continue;
                 }
-                result.add(new KnowledgeChunk(id, documentId, source, intValue(row.get("chunkIndex")), content, 0));
+                result.add(new KnowledgeChunk(
+                        id,
+                        documentId,
+                        stringValue(row.get("kbId")).isBlank() ? "default" : stringValue(row.get("kbId")),
+                        source,
+                        stringValue(row.get("title")),
+                        stringValue(row.get("section")),
+                        intValue(row.get("page")),
+                        intValue(row.get("chunkIndex")),
+                        content,
+                        stringList(row.get("tags")),
+                        intValue(row.get("tokenCount")),
+                        Map.of(),
+                        stringValue(row.get("vectorId")),
+                        stringValue(row.get("sparseVectorId")),
+                        0
+                ));
             }
             return result;
         } catch (Exception ignored) {
@@ -598,6 +730,10 @@ class ChunkCatalog {
     }
 
     void save(List<KnowledgeChunk> chunks) {
+        if (mysql.enabled()) {
+            mysql.replaceChunks(chunks);
+            return;
+        }
         try {
             Files.createDirectories(path.getParent());
             List<Map<String, Object>> rows = chunks.stream()
@@ -605,9 +741,18 @@ class ChunkCatalog {
                         Map<String, Object> row = new LinkedHashMap<>();
                         row.put("id", chunk.id());
                         row.put("documentId", chunk.documentId());
+                        row.put("kbId", chunk.kbId());
                         row.put("source", chunk.source());
+                        row.put("title", chunk.title());
+                        row.put("section", chunk.section());
+                        row.put("page", chunk.page());
                         row.put("chunkIndex", chunk.chunkIndex());
                         row.put("content", chunk.content());
+                        row.put("tags", chunk.tags());
+                        row.put("tokenCount", chunk.tokenCount());
+                        row.put("metadata", chunk.metadata());
+                        row.put("vectorId", chunk.vectorId());
+                        row.put("sparseVectorId", chunk.sparseVectorId());
                         return row;
                     })
                     .toList();
@@ -631,10 +776,379 @@ class ChunkCatalog {
             return 0;
         }
     }
+
+    private List<String> stringList(Object value) {
+        if (value instanceof List<?> list) {
+            return list.stream().map(String::valueOf).toList();
+        }
+        if (value instanceof String text && !text.isBlank()) {
+            return Arrays.stream(text.split(",")).map(String::trim).filter(item -> !item.isBlank()).toList();
+        }
+        return List.of();
+    }
+}
+
+class EvalCatalog {
+    private final RagMysql mysql;
+
+    private EvalCatalog(RagMysql mysql) {
+        this.mysql = mysql;
+    }
+
+    static EvalCatalog fromEnv(DataSource dataSource) {
+        return new EvalCatalog(RagMysql.fromEnv(dataSource));
+    }
+
+    RagEvalDataset createDataset(String kbId, String name, String description, List<RagEvalQuestion> questions) {
+        if (!mysql.enabled()) {
+            return new RagEvalDataset(UUID.randomUUID().toString(), kbId, name, description, Instant.now(), questions == null ? 0 : questions.size());
+        }
+        return mysql.createDataset(kbId, name, description, questions == null ? List.of() : questions);
+    }
+
+    List<RagEvalDataset> datasets() {
+        return mysql.enabled() ? mysql.datasets() : List.of();
+    }
+
+    List<RagEvalQuestion> questions(String datasetId) {
+        return mysql.enabled() ? mysql.questions(datasetId) : List.of();
+    }
+}
+
+class RagMysql {
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private final boolean enabled;
+    private final DataSource dataSource;
+
+    private RagMysql(boolean enabled, DataSource dataSource) {
+        this.enabled = enabled;
+        this.dataSource = dataSource;
+        if (enabled) {
+            initSchema();
+        }
+    }
+
+    static RagMysql fromEnv(DataSource dataSource) {
+        String storage = Optional.ofNullable(System.getenv("RAG_STORAGE")).orElse("json").trim();
+        boolean enabled = "mysql".equalsIgnoreCase(storage) && dataSource != null;
+        return new RagMysql(enabled, dataSource);
+    }
+
+    boolean enabled() {
+        return enabled;
+    }
+
+    List<DocumentSummary> loadDocuments() {
+        try (Connection connection = connect(); Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery("SELECT document_id,name,content_type,chunk_count,create_time FROM rag_document ORDER BY create_time DESC")) {
+            List<DocumentSummary> result = new ArrayList<>();
+            while (rs.next()) {
+                result.add(new DocumentSummary(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4), rs.getTimestamp(5).toInstant()));
+            }
+            return result;
+        } catch (Exception exception) {
+            throw new IllegalStateException("加载 MySQL 知识库文档失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    void replaceDocuments(List<DocumentSummary> documents) {
+        try (Connection connection = connect()) {
+            connection.setAutoCommit(false);
+            try (Statement delete = connection.createStatement()) {
+                delete.executeUpdate("DELETE FROM rag_document");
+            }
+            try (PreparedStatement statement = connection.prepareStatement("INSERT INTO rag_document(document_id,name,content_type,chunk_count,create_time) VALUES(?,?,?,?,?)")) {
+                for (DocumentSummary document : documents) {
+                    statement.setString(1, document.documentId());
+                    statement.setString(2, document.name());
+                    statement.setString(3, document.contentType());
+                    statement.setInt(4, document.chunkCount());
+                    statement.setTimestamp(5, Timestamp.from(document.createTime()));
+                    statement.addBatch();
+                }
+                statement.executeBatch();
+            }
+            connection.commit();
+        } catch (Exception exception) {
+            throw new IllegalStateException("保存 MySQL 知识库文档失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    List<KnowledgeChunk> loadChunks() {
+        try (Connection connection = connect(); Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery("SELECT id,kb_id,doc_id,chunk_index,title,section,page,content,metadata,vector_id,sparse_vector_id,token_count,source,tags FROM knowledge_chunk ORDER BY doc_id,chunk_index")) {
+            List<KnowledgeChunk> result = new ArrayList<>();
+            while (rs.next()) {
+                result.add(new KnowledgeChunk(
+                        rs.getString("id"),
+                        rs.getString("doc_id"),
+                        rs.getString("kb_id"),
+                        rs.getString("source"),
+                        rs.getString("title"),
+                        rs.getString("section"),
+                        rs.getInt("page"),
+                        rs.getInt("chunk_index"),
+                        rs.getString("content"),
+                        readStringList(rs.getString("tags")),
+                        rs.getInt("token_count"),
+                        readMap(rs.getString("metadata")),
+                        rs.getString("vector_id"),
+                        rs.getString("sparse_vector_id"),
+                        0
+                ));
+            }
+            return result;
+        } catch (Exception exception) {
+            throw new IllegalStateException("加载 MySQL 知识库切片失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    void replaceChunks(List<KnowledgeChunk> chunks) {
+        try (Connection connection = connect()) {
+            connection.setAutoCommit(false);
+            try (Statement delete = connection.createStatement()) {
+                delete.executeUpdate("DELETE FROM knowledge_chunk");
+            }
+            String sql = "INSERT INTO knowledge_chunk(id,kb_id,doc_id,chunk_index,title,section,page,content,summary,metadata,vector_id,sparse_vector_id,token_count,source,tags,create_time) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                for (KnowledgeChunk chunk : chunks) {
+                    statement.setString(1, chunk.id());
+                    statement.setString(2, chunk.kbId());
+                    statement.setString(3, chunk.documentId());
+                    statement.setInt(4, chunk.chunkIndex());
+                    statement.setString(5, chunk.title());
+                    statement.setString(6, chunk.section());
+                    statement.setInt(7, chunk.page());
+                    statement.setString(8, chunk.content());
+                    statement.setString(9, "");
+                    statement.setString(10, writeJson(chunk.metadata()));
+                    statement.setString(11, chunk.vectorId());
+                    statement.setString(12, chunk.sparseVectorId());
+                    statement.setInt(13, chunk.tokenCount());
+                    statement.setString(14, chunk.source());
+                    statement.setString(15, writeJson(chunk.tags()));
+                    statement.setTimestamp(16, Timestamp.from(Instant.now()));
+                    statement.addBatch();
+                }
+                statement.executeBatch();
+            }
+            connection.commit();
+        } catch (Exception exception) {
+            throw new IllegalStateException("保存 MySQL 知识库切片失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    RagEvalDataset createDataset(String kbId, String name, String description, List<RagEvalQuestion> questions) {
+        String datasetId = UUID.randomUUID().toString();
+        try (Connection connection = connect()) {
+            connection.setAutoCommit(false);
+            try (PreparedStatement statement = connection.prepareStatement("INSERT INTO rag_eval_dataset(id,kb_id,name,description,create_time) VALUES(?,?,?,?,?)")) {
+                statement.setString(1, datasetId);
+                statement.setString(2, kbId);
+                statement.setString(3, name);
+                statement.setString(4, description);
+                statement.setTimestamp(5, Timestamp.from(Instant.now()));
+                statement.executeUpdate();
+            }
+            try (PreparedStatement statement = connection.prepareStatement("INSERT INTO rag_eval_question(id,dataset_id,question,expected_doc_id,expected_chunk_ids,answer_keywords,create_time) VALUES(?,?,?,?,?,?,?)")) {
+                for (RagEvalQuestion question : questions) {
+                    statement.setString(1, UUID.randomUUID().toString());
+                    statement.setString(2, datasetId);
+                    statement.setString(3, question.question());
+                    statement.setString(4, "");
+                    statement.setString(5, writeJson(question.expectedChunkIds() == null ? List.of() : question.expectedChunkIds()));
+                    statement.setString(6, writeJson(question.answerKeywords() == null ? List.of() : question.answerKeywords()));
+                    statement.setTimestamp(7, Timestamp.from(Instant.now()));
+                    statement.addBatch();
+                }
+                statement.executeBatch();
+            }
+            connection.commit();
+            return new RagEvalDataset(datasetId, kbId, name, description, Instant.now(), questions.size());
+        } catch (Exception exception) {
+            throw new IllegalStateException("创建 RAG 评测集失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    List<RagEvalDataset> datasets() {
+        String sql = "SELECT d.id,d.kb_id,d.name,d.description,d.create_time,COUNT(q.id) question_count FROM rag_eval_dataset d LEFT JOIN rag_eval_question q ON d.id=q.dataset_id GROUP BY d.id,d.kb_id,d.name,d.description,d.create_time ORDER BY d.create_time DESC";
+        try (Connection connection = connect(); Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery(sql)) {
+            List<RagEvalDataset> result = new ArrayList<>();
+            while (rs.next()) {
+                result.add(new RagEvalDataset(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getTimestamp(5).toInstant(), rs.getInt(6)));
+            }
+            return result;
+        } catch (Exception exception) {
+            throw new IllegalStateException("加载 RAG 评测集失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    List<RagEvalQuestion> questions(String datasetId) {
+        try (Connection connection = connect(); PreparedStatement statement = connection.prepareStatement("SELECT question,expected_chunk_ids,answer_keywords FROM rag_eval_question WHERE dataset_id=? ORDER BY create_time ASC")) {
+            statement.setString(1, datasetId);
+            try (ResultSet rs = statement.executeQuery()) {
+                List<RagEvalQuestion> result = new ArrayList<>();
+                while (rs.next()) {
+                    result.add(new RagEvalQuestion(rs.getString(1), readStringList(rs.getString(2)), readStringList(rs.getString(3))));
+                }
+                return result;
+            }
+        } catch (Exception exception) {
+            throw new IllegalStateException("加载 RAG 评测问题失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    private void initSchema() {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS rag_document (document_id VARCHAR(64) PRIMARY KEY, name VARCHAR(255) NOT NULL, content_type VARCHAR(128), chunk_count INT DEFAULT 0, create_time DATETIME NOT NULL)");
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS knowledge_chunk (id VARCHAR(64) PRIMARY KEY, kb_id VARCHAR(64) NOT NULL, doc_id VARCHAR(64) NOT NULL, chunk_index INT NOT NULL, title VARCHAR(255), section VARCHAR(255), page INT DEFAULT 0, content MEDIUMTEXT NOT NULL, summary TEXT, metadata JSON, vector_id VARCHAR(128), sparse_vector_id VARCHAR(128), token_count INT DEFAULT 0, source VARCHAR(512), tags JSON, create_time DATETIME, INDEX idx_doc_id(doc_id), INDEX idx_kb_id(kb_id))");
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS rag_eval_dataset (id VARCHAR(64) PRIMARY KEY, kb_id VARCHAR(64) NOT NULL, name VARCHAR(255), description TEXT, create_time DATETIME)");
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS rag_eval_question (id VARCHAR(64) PRIMARY KEY, dataset_id VARCHAR(64) NOT NULL, question TEXT NOT NULL, expected_doc_id VARCHAR(64), expected_chunk_ids JSON, answer_keywords JSON, create_time DATETIME, INDEX idx_dataset_id(dataset_id))");
+            addColumnIfMissing(statement, "knowledge_chunk", "page", "INT DEFAULT 0");
+            addColumnIfMissing(statement, "knowledge_chunk", "source", "VARCHAR(512)");
+            addColumnIfMissing(statement, "knowledge_chunk", "tags", "JSON");
+        } catch (Exception exception) {
+            throw new IllegalStateException("初始化 MySQL RAG 表失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    private void addColumnIfMissing(Statement statement, String table, String column, String definition) {
+        try {
+            statement.executeUpdate("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+        } catch (Exception ignored) {
+            // Column already exists.
+        }
+    }
+
+    private Connection connect() throws Exception {
+        return dataSource.getConnection();
+    }
+
+    private String writeJson(Object value) {
+        try {
+            return OBJECT_MAPPER.writeValueAsString(value == null ? Map.of() : value);
+        } catch (Exception ignored) {
+            return "{}";
+        }
+    }
+
+    private Map<String, Object> readMap(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return OBJECT_MAPPER.readValue(json, new TypeReference<>() {});
+        } catch (Exception ignored) {
+            return Map.of();
+        }
+    }
+
+    private List<String> readStringList(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            Object value = OBJECT_MAPPER.readValue(json, Object.class);
+            if (value instanceof List<?> list) {
+                return list.stream().map(String::valueOf).toList();
+            }
+        } catch (Exception ignored) {
+            return Arrays.stream(json.split(",")).map(String::trim).filter(item -> !item.isBlank()).toList();
+        }
+        return List.of();
+    }
 }
 
 class Chunker {
+    List<ChunkDraft> split(DocumentSource source, int targetTokens, int overlapTokens) {
+        if (source.content() == null || source.content().isBlank()) {
+            return List.of();
+        }
+        List<ChunkDraft> structured = structuredSplit(source, targetTokens, overlapTokens);
+        if (!structured.isEmpty()) {
+            return structured;
+        }
+        return splitText(source.content(), source.name(), "正文", targetTokens, overlapTokens).stream()
+                .map(text -> draft(source.name(), "正文", text, List.of("generic"), Map.of("strategy", "window")))
+                .toList();
+    }
+
     List<String> split(String content, int targetTokens, int overlapTokens) {
+        return splitText(content, "", "正文", targetTokens, overlapTokens);
+    }
+
+    private List<ChunkDraft> structuredSplit(DocumentSource source, int targetTokens, int overlapTokens) {
+        List<SectionBlock> sections = sections(source.content());
+        if (sections.size() <= 1 && "正文".equals(sections.get(0).section())) {
+            return List.of();
+        }
+        List<ChunkDraft> result = new ArrayList<>();
+        for (SectionBlock section : sections) {
+            if (section.content().isBlank()) {
+                continue;
+            }
+            if (isResumeItemSection(section.section())) {
+                List<String> items = resumeItems(section.content());
+                if (!items.isEmpty()) {
+                    for (String item : items) {
+                        result.add(draft(source.name(), section.section(), item, tagsFor(section.section()), Map.of("strategy", "resume-section")));
+                    }
+                    continue;
+                }
+            }
+            for (String text : splitText(section.content(), source.name(), section.section(), targetTokens, overlapTokens)) {
+                result.add(draft(source.name(), section.section(), text, tagsFor(section.section()), Map.of("strategy", "section-window")));
+            }
+        }
+        return result;
+    }
+
+    private List<SectionBlock> sections(String content) {
+        List<SectionBlock> result = new ArrayList<>();
+        String currentSection = "正文";
+        StringBuilder current = new StringBuilder();
+        for (String rawLine : content.replace('\r', '\n').split("\\R+")) {
+            String line = rawLine.trim();
+            if (line.isBlank()) {
+                continue;
+            }
+            if (isHeading(line)) {
+                if (!current.toString().isBlank()) {
+                    result.add(new SectionBlock(currentSection, current.toString().trim()));
+                    current = new StringBuilder();
+                }
+                currentSection = normalizeHeading(line);
+            } else {
+                current.append(line).append('\n');
+            }
+        }
+        if (!current.toString().isBlank()) {
+            result.add(new SectionBlock(currentSection, current.toString().trim()));
+        }
+        return result.isEmpty() ? List.of(new SectionBlock("正文", content)) : result;
+    }
+
+    private List<String> resumeItems(String content) {
+        List<String> items = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        Pattern dateRange = Pattern.compile("\\d{4}\\.\\d{2}\\s*-\\s*\\d{4}\\.\\d{2}");
+        for (String rawLine : content.split("\\R+")) {
+            String line = rawLine.trim();
+            if (line.isBlank()) {
+                continue;
+            }
+            boolean startsItem = dateRange.matcher(line).find();
+            if (startsItem && !current.toString().isBlank()) {
+                items.add(current.toString().trim());
+                current = new StringBuilder();
+            }
+            current.append(line).append('\n');
+        }
+        if (!current.toString().isBlank()) {
+            items.add(current.toString().trim());
+        }
+        return items.stream().filter(item -> estimateTokens(item) >= 4).toList();
+    }
+
+    private List<String> splitText(String content, String title, String section, int targetTokens, int overlapTokens) {
         if (content == null || content.isBlank()) {
             return List.of();
         }
@@ -656,6 +1170,47 @@ class Chunker {
             chunks.add(current.toString().trim());
         }
         return chunks;
+    }
+
+    private ChunkDraft draft(String title, String section, String content, List<String> tags, Map<String, Object> metadata) {
+        return new ChunkDraft(title, section, 0, content, tags, estimateTokens(content), metadata);
+    }
+
+    private boolean isHeading(String line) {
+        String value = line == null ? "" : line.trim();
+        if (value.isBlank() || value.length() > 24 || Pattern.compile("\\d{4}\\.\\d{2}").matcher(value).find()) {
+            return false;
+        }
+        if (value.matches("^#{1,6}\\s+.+") || value.matches("^[一二三四五六七八九十]+[、.]\\s*.+")) {
+            return true;
+        }
+        String normalized = normalizeHeading(value);
+        return Set.of("个人信息", "联系方式", "教育经历", "专业技能", "技能", "工作经历", "项目经历", "实习经历", "证书", "正文").contains(normalized);
+    }
+
+    private String normalizeHeading(String line) {
+        String value = line.replaceAll("^#{1,6}\\s+", "").replaceAll("^[一二三四五六七八九十]+[、.]\\s*", "").replaceAll("[:：]$", "").trim();
+        if (value.matches("^(联系|联系方式|电话|邮箱)$")) return "联系方式";
+        if (value.matches("^(项目|项目经历|项目经验)$")) return "项目经历";
+        if (value.matches("^(工作|工作经历|工作经验|实习经历)$")) return value.contains("实习") ? "实习经历" : "工作经历";
+        if (value.matches("^(专业技能|技能|技术能力)$")) return "专业技能";
+        if (value.matches("^(教育|教育经历|教育背景)$")) return "教育经历";
+        if (value.matches("^(个人|个人信息|基本信息)$")) return "个人信息";
+        return value;
+    }
+
+    private boolean isResumeItemSection(String section) {
+        return Set.of("项目经历", "工作经历", "实习经历").contains(section);
+    }
+
+    private List<String> tagsFor(String section) {
+        return switch (section) {
+            case "项目经历" -> List.of("resume", "project");
+            case "工作经历", "实习经历" -> List.of("resume", "work");
+            case "专业技能" -> List.of("resume", "skill");
+            case "联系方式", "个人信息" -> List.of("resume", "contact");
+            default -> List.of("knowledge");
+        };
     }
 
     private List<String> sentences(String content) {
@@ -690,6 +1245,12 @@ class Chunker {
     private int estimateTokens(String text) {
         return Math.max(1, Tokenizer.tokens(text).size());
     }
+}
+
+record ChunkDraft(String title, String section, int page, String content, List<String> tags, int tokenCount, Map<String, Object> metadata) {
+}
+
+record SectionBlock(String section, String content) {
 }
 
 interface EmbeddingModel {
@@ -1038,6 +1599,84 @@ class MilvusVectorStore implements VectorStore {
     }
 }
 
+class Bm25Index {
+    private final Map<String, KnowledgeChunk> chunks = new ConcurrentHashMap<>();
+    private final Map<String, Map<String, Integer>> termFrequency = new ConcurrentHashMap<>();
+    private final Map<String, Integer> documentFrequency = new ConcurrentHashMap<>();
+    private double averageLength = 1.0;
+
+    void rebuild(Collection<KnowledgeChunk> sourceChunks) {
+        chunks.clear();
+        termFrequency.clear();
+        documentFrequency.clear();
+        int totalLength = 0;
+        for (KnowledgeChunk chunk : sourceChunks) {
+            chunks.put(chunk.id(), chunk);
+            Map<String, Integer> tf = frequencies(terms(chunk.content()));
+            termFrequency.put(chunk.id(), tf);
+            totalLength += tf.values().stream().mapToInt(Integer::intValue).sum();
+            tf.keySet().forEach(term -> documentFrequency.merge(term, 1, Integer::sum));
+        }
+        averageLength = chunks.isEmpty() ? 1.0 : Math.max(1.0, (double) totalLength / chunks.size());
+    }
+
+    List<ScoredChunk> search(String query, int topK) {
+        List<String> queryTerms = terms(query);
+        if (queryTerms.isEmpty() || chunks.isEmpty()) {
+            return List.of();
+        }
+        double max = 0;
+        List<ScoredChunk> raw = new ArrayList<>();
+        for (KnowledgeChunk chunk : chunks.values()) {
+            double score = score(queryTerms, chunk.id());
+            if (score > 0) {
+                max = Math.max(max, score);
+                raw.add(new ScoredChunk(chunk, score));
+            }
+        }
+        double normalizer = max <= 0 ? 1 : max;
+        return raw.stream()
+                .map(hit -> new ScoredChunk(hit.chunk(), Math.min(1.0, hit.score() / normalizer)))
+                .sorted(Comparator.comparingDouble(ScoredChunk::score).reversed())
+                .limit(topK)
+                .toList();
+    }
+
+    private double score(List<String> queryTerms, String chunkId) {
+        Map<String, Integer> tf = termFrequency.getOrDefault(chunkId, Map.of());
+        int docLength = Math.max(1, tf.values().stream().mapToInt(Integer::intValue).sum());
+        double score = 0;
+        double k1 = 1.5;
+        double b = 0.75;
+        int totalDocs = Math.max(1, chunks.size());
+        for (String term : queryTerms) {
+            int frequency = tf.getOrDefault(term, 0);
+            if (frequency == 0) {
+                continue;
+            }
+            int df = documentFrequency.getOrDefault(term, 0);
+            double idf = Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5));
+            double denominator = frequency + k1 * (1 - b + b * docLength / averageLength);
+            score += idf * frequency * (k1 + 1) / denominator;
+        }
+        return score;
+    }
+
+    private Map<String, Integer> frequencies(List<String> terms) {
+        Map<String, Integer> result = new HashMap<>();
+        for (String term : terms) {
+            result.merge(term, 1, Integer::sum);
+        }
+        return result;
+    }
+
+    private List<String> terms(String text) {
+        List<String> result = new ArrayList<>(Tokenizer.tokens(text));
+        result.addAll(KeywordTerms.extract(text));
+        return result.stream().filter(term -> term.length() > 0).distinct().toList();
+    }
+}
+
 class SimpleReranker {
     List<ScoredChunk> rerank(String question, List<ScoredChunk> candidates) {
         Set<String> queryTokens = new HashSet<>(Tokenizer.tokens(question));
@@ -1063,7 +1702,11 @@ class RagAnswerGenerator {
     private final String qwenApiKey = env("QWEN_API_KEY");
     private final String qwenBaseUrl = envOrDefault("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1");
     private final String qwenModel = envOrDefault("QWEN_MODEL", "qwen3.6-plus");
-    private final String answerMode = envOrDefault("RAG_ANSWER_MODE", "extractive");
+    private final String answerMode;
+
+    RagAnswerGenerator(String answerMode) {
+        this.answerMode = answerMode == null || answerMode.isBlank() ? "llm" : answerMode.trim();
+    }
 
     String generate(String question, List<KnowledgeChunk> sources) {
         if (!"llm".equalsIgnoreCase(answerMode)) {
@@ -1403,8 +2046,8 @@ class ResumeStructureExtractor {
 
     private static void extractSource(KnowledgeChunk source, Map<String, ResumeProject> projects, Map<String, WorkExperience> workExperiences) {
         List<String> lines = splitLines(source.content());
-        boolean inProjects = false;
-        boolean inWork = false;
+        boolean inProjects = "项目经历".equals(source.section());
+        boolean inWork = "工作经历".equals(source.section()) || "实习经历".equals(source.section());
         for (int i = 0; i < lines.size(); i++) {
             String line = lines.get(i);
             if (line.equals("工作经历")) {
@@ -1623,7 +2266,7 @@ class MutableChunkHit {
     }
 
     static MutableChunkHit from(KnowledgeChunk chunk) {
-        MutableChunkHit hit = new MutableChunkHit(chunk.id(), chunk.documentId(), chunk.content(), chunk.source(), "", 0, chunk.chunkIndex());
+        MutableChunkHit hit = new MutableChunkHit(chunk.id(), chunk.documentId(), chunk.content(), chunk.source(), chunk.section(), chunk.page(), chunk.chunkIndex());
         hit.vectorScore = chunk.score();
         return hit;
     }
@@ -1634,9 +2277,10 @@ class MutableChunkHit {
         return this;
     }
 
-    ChunkHit toHit(String query) {
+    ChunkHit toHit(String query, double denseWeight, double bm25Weight) {
         double overlap = lexicalOverlap(query, content);
-        double combinedScore = vectorScore * 0.55 + keywordScore * 0.35 + overlap * 0.10;
+        double totalWeight = Math.max(0.01, denseWeight + bm25Weight + 0.10);
+        double combinedScore = (vectorScore * denseWeight + keywordScore * bm25Weight + overlap * 0.10) / totalWeight;
         double rerankScore = Math.min(1.0, Math.max(keywordScore, combinedScore));
         return new ChunkHit(chunkId, docId, "default", content, source, section, page, chunkIndex, vectorScore, keywordScore, rerankScore);
     }
@@ -1744,9 +2388,26 @@ record DocumentSummary(String documentId, String name, String contentType, int c
 record RagQuery(String question, int topK) {
 }
 
-record KnowledgeChunk(String id, String documentId, String source, int chunkIndex, String content, double score) {
+record KnowledgeChunk(String id, String documentId, String kbId, String source, String title, String section, int page, int chunkIndex, String content, List<String> tags, int tokenCount, Map<String, Object> metadata, String vectorId, String sparseVectorId, double score) {
+    KnowledgeChunk(String id, String documentId, String source, int chunkIndex, String content, double score) {
+        this(id, documentId, "default", source, "", "", 0, chunkIndex, content, List.of(), Math.max(1, Tokenizer.tokens(content).size()), Map.of(), id, "", score);
+    }
+
+    public KnowledgeChunk {
+        kbId = kbId == null || kbId.isBlank() ? "default" : kbId;
+        source = source == null ? "" : source;
+        title = title == null ? "" : title;
+        section = section == null ? "" : section;
+        content = content == null ? "" : content;
+        tags = tags == null ? List.of() : List.copyOf(tags);
+        metadata = metadata == null ? Map.of() : Map.copyOf(metadata);
+        vectorId = vectorId == null || vectorId.isBlank() ? id : vectorId;
+        sparseVectorId = sparseVectorId == null ? "" : sparseVectorId;
+        tokenCount = tokenCount <= 0 ? Math.max(1, Tokenizer.tokens(content).size()) : tokenCount;
+    }
+
     KnowledgeChunk withScore(double newScore) {
-        return new KnowledgeChunk(id, documentId, source, chunkIndex, content, newScore);
+        return new KnowledgeChunk(id, documentId, kbId, source, title, section, page, chunkIndex, content, tags, tokenCount, metadata, vectorId, sparseVectorId, newScore);
     }
 }
 
@@ -1759,7 +2420,7 @@ record RetrieveRequest(Long userId, String kbId, String sessionId, String origin
 
 record ChunkHit(String chunkId, String docId, String kbId, String content, String source, String section, int page, int chunkIndex, double vectorScore, double keywordScore, double rerankScore) {
     KnowledgeChunk toKnowledgeChunk() {
-        return new KnowledgeChunk(chunkId, docId, source, chunkIndex, content, rerankScore);
+        return new KnowledgeChunk(chunkId, docId, kbId, source, "", section, page, chunkIndex, content, List.of(), Math.max(1, Tokenizer.tokens(content).size()), Map.of(), chunkId, "", rerankScore);
     }
 }
 
@@ -1778,7 +2439,7 @@ record GroundingCheckRequest(String question, String answer, List<KnowledgeChunk
 record GroundingCheckResult(String result, List<String> unsupportedClaims, String suggestion) {
 }
 
-record RagEvaluationRequest(String kbId, Integer vectorTopN, Integer keywordTopN, Integer finalTopK, List<RagEvalQuestion> questions) {
+record RagEvaluationRequest(String kbId, String datasetId, Integer vectorTopN, Integer keywordTopN, Integer finalTopK, List<RagEvalQuestion> questions) {
 }
 
 record RagEvalQuestion(String question, List<String> expectedChunkIds, List<String> answerKeywords) {
@@ -1788,6 +2449,12 @@ record RagEvaluationResult(int total, double hitRateAtK, double recallAtK, doubl
 }
 
 record RagEvaluationItem(String question, boolean hit, int firstRank, double recall, List<String> returnedChunkIds) {
+}
+
+record RagEvalDatasetCreateRequest(String kbId, String name, String description, List<RagEvalQuestion> questions) {
+}
+
+record RagEvalDataset(String datasetId, String kbId, String name, String description, Instant createTime, int questionCount) {
 }
 
 record Vector(double[] values) {

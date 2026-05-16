@@ -2,7 +2,7 @@ FROM maven:3.9.9-eclipse-temurin-17 AS build
 WORKDIR /workspace
 COPY . .
 ARG SERVICE
-RUN --mount=type=cache,target=/root/.m2 mvn -pl ${SERVICE} -am install -DskipTests && mvn -pl ${SERVICE} package spring-boot:repackage -DskipTests
+RUN --mount=type=cache,target=/root/.m2 mvn -pl ${SERVICE} -am install -Dmaven.test.skip=true && mvn -pl ${SERVICE} package spring-boot:repackage -Dmaven.test.skip=true
 
 FROM eclipse-temurin:17-jre
 WORKDIR /app

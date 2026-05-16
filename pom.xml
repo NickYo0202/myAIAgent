@@ -17,7 +17,6 @@
         <module>chat-service</module>
         <module>rag-service</module>
         <module>agent-service</module>
-        <module>workflow-service</module>
         <module>image-service</module>
     </modules>
 

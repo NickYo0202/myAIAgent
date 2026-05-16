@@ -12,6 +12,7 @@
         <h1>AI Agent 平台</h1>
         <button class="nav active" data-view="chat">对话</button>
         <button class="nav" data-view="knowledge">知识库</button>
+        <button class="nav" data-view="memory">长期记忆</button>
         <button class="nav" data-view="image">文生图</button>
       </aside>
 
@@ -66,6 +67,65 @@
             <section class="knowledge-answer">
               <h3>知识库回答</h3>
               <div id="knowledge-output" class="answer-box">上传文档后输入问题进行查询。</div>
+            </section>
+          </div>
+        </section>
+
+        <section class="panel" data-panel="memory">
+          <div class="memory-layout">
+            <form id="memory-save-form" class="tool-form memory-save-form">
+              <label>
+                记忆内容
+                <textarea id="memory-content" placeholder="例如：以后回答技术方案时优先用通俗语言解释"></textarea>
+              </label>
+              <label>
+                记忆类型
+                <select id="memory-type">
+                  <option value="preference">preference</option>
+                  <option value="project">project</option>
+                  <option value="constraint">constraint</option>
+                  <option value="technical_decision">technical_decision</option>
+                  <option value="profile">profile</option>
+                  <option value="todo">todo</option>
+                  <option value="fact">fact</option>
+                  <option value="other">other</option>
+                </select>
+              </label>
+              <button type="submit">保存记忆</button>
+            </form>
+
+            <form id="memory-search-form" class="tool-form memory-search-form">
+              <label>
+                搜索长期记忆
+                <input id="memory-query" value="我希望你怎么解释技术方案？" />
+              </label>
+              <button type="submit">搜索记忆</button>
+            </form>
+
+            <section class="memory-settings">
+              <div class="section-head">
+                <h3>记忆设置</h3>
+                <button id="refresh-memory" class="secondary-button" type="button">刷新</button>
+              </div>
+              <label class="toggle-row">
+                <input id="memory-write-toggle" type="checkbox" />
+                允许写入长期记忆
+              </label>
+              <label class="toggle-row">
+                <input id="memory-recall-toggle" type="checkbox" />
+                允许对话召回长期记忆
+              </label>
+              <button id="clear-memory" class="danger-button" type="button">清空长期记忆</button>
+            </section>
+
+            <section class="memory-list-panel">
+              <h3>长期记忆列表</h3>
+              <div id="memory-list" class="memory-list"></div>
+            </section>
+
+            <section class="memory-result-panel">
+              <h3>搜索结果</h3>
+              <div id="memory-output" class="answer-box">保存或搜索长期记忆后显示结果。</div>
             </section>
           </div>
         </section>

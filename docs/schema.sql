@@ -21,27 +21,6 @@ CREATE TABLE chat_message (
   create_time DATETIME NOT NULL
 );
 
-CREATE TABLE workflow (
-  id BIGINT PRIMARY KEY,
-  name VARCHAR(128) NOT NULL,
-  config JSON NOT NULL
-);
-
-CREATE TABLE workflow_node (
-  id BIGINT PRIMARY KEY,
-  workflow_id BIGINT NOT NULL,
-  type VARCHAR(64) NOT NULL,
-  config JSON NOT NULL
-);
-
-CREATE TABLE workflow_edge (
-  id BIGINT PRIMARY KEY,
-  workflow_id BIGINT NOT NULL,
-  source BIGINT NOT NULL,
-  target BIGINT NOT NULL
-);
-
-
 -- Upgrade: RAG memory, hallucination control, and evaluation
 ALTER TABLE chat_session
   ADD COLUMN summary TEXT,
@@ -54,20 +33,33 @@ ALTER TABLE chat_message
   ADD COLUMN summarized TINYINT DEFAULT 0,
   ADD COLUMN metadata JSON;
 
+CREATE TABLE rag_document (
+  document_id VARCHAR(64) PRIMARY KEY,
+  name VARCHAR(255) NOT NULL,
+  content_type VARCHAR(128),
+  chunk_count INT DEFAULT 0,
+  create_time DATETIME NOT NULL
+);
+
 CREATE TABLE knowledge_chunk (
-  id BIGINT PRIMARY KEY,
-  kb_id BIGINT NOT NULL,
-  doc_id BIGINT NOT NULL,
+  id VARCHAR(64) PRIMARY KEY,
+  kb_id VARCHAR(64) NOT NULL,
+  doc_id VARCHAR(64) NOT NULL,
   chunk_index INT NOT NULL,
   title VARCHAR(255),
   section VARCHAR(255),
-  content TEXT NOT NULL,
+  page INT DEFAULT 0,
+  content MEDIUMTEXT NOT NULL,
   summary TEXT,
   metadata JSON,
   vector_id VARCHAR(128),
   sparse_vector_id VARCHAR(128),
   token_count INT DEFAULT 0,
-  create_time DATETIME
+  source VARCHAR(512),
+  tags JSON,
+  create_time DATETIME,
+  INDEX idx_doc_id(doc_id),
+  INDEX idx_kb_id(kb_id)
 );
 
 CREATE TABLE user_memory (
@@ -84,19 +76,20 @@ CREATE TABLE user_memory (
 );
 
 CREATE TABLE rag_eval_dataset (
-  id BIGINT PRIMARY KEY,
-  kb_id BIGINT NOT NULL,
+  id VARCHAR(64) PRIMARY KEY,
+  kb_id VARCHAR(64) NOT NULL,
   name VARCHAR(255),
   description TEXT,
   create_time DATETIME
 );
 
 CREATE TABLE rag_eval_question (
-  id BIGINT PRIMARY KEY,
-  dataset_id BIGINT NOT NULL,
+  id VARCHAR(64) PRIMARY KEY,
+  dataset_id VARCHAR(64) NOT NULL,
   question TEXT NOT NULL,
-  expected_doc_id BIGINT,
+  expected_doc_id VARCHAR(64),
   expected_chunk_ids JSON,
   answer_keywords JSON,
-  create_time DATETIME
+  create_time DATETIME,
+  INDEX idx_dataset_id(dataset_id)
 );

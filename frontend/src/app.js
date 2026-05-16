@@ -1,6 +1,7 @@
 const titles = {
   chat: "对话与 Agent 执行台",
   knowledge: "知识库检索",
+  memory: "长期记忆管理",
   image: "文生图任务",
 };
 
@@ -125,6 +126,11 @@ document.querySelectorAll(".nav").forEach((button) => {
     if (view === "knowledge") {
       loadDocuments().catch((error) => {
         documentList.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(error.message)}</div>`;
+      });
+    }
+    if (view === "memory") {
+      loadMemory().catch((error) => {
+        memoryList.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(error.message)}</div>`;
       });
     }
   });
@@ -275,6 +281,154 @@ document.querySelector("#rag-form").addEventListener("submit", async (event) => 
     setStatus("失败", "error");
   }
 });
+
+const memoryList = document.querySelector("#memory-list");
+const memoryOutput = document.querySelector("#memory-output");
+const memoryWriteToggle = document.querySelector("#memory-write-toggle");
+const memoryRecallToggle = document.querySelector("#memory-recall-toggle");
+
+function renderMemoryList(items = []) {
+  if (!items.length) {
+    memoryList.innerHTML = '<div class="empty-state">暂无长期记忆</div>';
+    return;
+  }
+  memoryList.innerHTML = items
+    .map((item) => `
+      <article class="memory-item">
+        <div class="memory-main">
+          <strong>${escapeHtml(item.memoryType)} · #${item.memoryId}</strong>
+          <p>${escapeHtml(item.content)}</p>
+          <span>${escapeHtml(item.status)} · importance ${Number(item.importanceScore || 0).toFixed(2)} · ${formatTime(item.updateTime)}</span>
+        </div>
+        <button class="icon-button danger-button" type="button" data-delete-memory="${item.memoryId}">删除</button>
+      </article>
+    `)
+    .join("");
+}
+
+function renderMemoryHits(items = []) {
+  if (!items.length) {
+    memoryOutput.textContent = "没有检索到相关长期记忆。";
+    return;
+  }
+  memoryOutput.innerHTML = items
+    .map((item) => `
+      <article class="source-item">
+        <strong>${escapeHtml(item.memoryType)} · #${item.memoryId}</strong>
+        <span>score ${Number(item.finalScore || 0).toFixed(3)}</span>
+        <p>${escapeHtml(item.content)}</p>
+      </article>
+    `)
+    .join("");
+}
+
+async function loadMemory() {
+  const [items, settings] = await Promise.all([
+    requestJson("/api/memory/list", {headers: {}}),
+    requestJson("/api/memory/settings", {headers: {}}),
+  ]);
+  renderMemoryList(items);
+  memoryWriteToggle.checked = Boolean(settings.enableWrite);
+  memoryRecallToggle.checked = Boolean(settings.enableRecall);
+}
+
+async function updateMemorySettings() {
+  const settings = await requestJson("/api/memory/settings", {
+    method: "POST",
+    body: JSON.stringify({
+      enableMemoryWrite: memoryWriteToggle.checked,
+      enableMemoryRecall: memoryRecallToggle.checked,
+    }),
+  });
+  memoryWriteToggle.checked = Boolean(settings.enableWrite);
+  memoryRecallToggle.checked = Boolean(settings.enableRecall);
+}
+
+document.querySelector("#memory-save-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const content = document.querySelector("#memory-content").value.trim();
+  const memoryType = document.querySelector("#memory-type").value;
+  if (!content) return;
+  setStatus("保存中", "busy");
+  try {
+    const item = await requestJson("/api/memory/save", {
+      method: "POST",
+      body: JSON.stringify({content, memoryType, importanceScore: 0.85, sessionId: "frontend-demo"}),
+    });
+    document.querySelector("#memory-content").value = "";
+    memoryOutput.textContent = `已保存长期记忆 #${item.memoryId}`;
+    await loadMemory();
+    setStatus("已保存", "ok");
+  } catch (error) {
+    memoryOutput.textContent = `保存失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+});
+
+document.querySelector("#memory-search-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const query = document.querySelector("#memory-query").value.trim();
+  if (!query) return;
+  setStatus("搜索中", "busy");
+  try {
+    const items = await requestJson("/api/memory/search", {
+      method: "POST",
+      body: JSON.stringify({query, topK: 5}),
+    });
+    renderMemoryHits(items);
+    setStatus("完成", "ok");
+  } catch (error) {
+    memoryOutput.textContent = `搜索失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+});
+
+memoryList.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-delete-memory]");
+  if (!button) return;
+  const memoryId = button.dataset.deleteMemory;
+  if (!window.confirm(`确认删除长期记忆 #${memoryId}？`)) return;
+  button.disabled = true;
+  setStatus("删除中", "busy");
+  try {
+    await requestJson(`/api/memory/${encodeURIComponent(memoryId)}`, {method: "DELETE"});
+    await loadMemory();
+    memoryOutput.textContent = `已删除长期记忆 #${memoryId}`;
+    setStatus("已删除", "ok");
+  } catch (error) {
+    button.disabled = false;
+    memoryOutput.textContent = `删除失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+});
+
+document.querySelector("#refresh-memory").addEventListener("click", async () => {
+  setStatus("刷新中", "busy");
+  try {
+    await loadMemory();
+    setStatus("完成", "ok");
+  } catch (error) {
+    memoryList.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(error.message)}</div>`;
+    setStatus("失败", "error");
+  }
+});
+
+document.querySelector("#clear-memory").addEventListener("click", async () => {
+  if (!window.confirm("确认清空全部长期记忆？")) return;
+  setStatus("清空中", "busy");
+  try {
+    const result = await requestJson("/api/memory/clear", {method: "POST"});
+    await loadMemory();
+    memoryOutput.textContent = `已清空 ${result.deletedCount} 条长期记忆。`;
+    setStatus("已清空", "ok");
+  } catch (error) {
+    memoryOutput.textContent = `清空失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+});
+
+memoryWriteToggle.addEventListener("change", updateMemorySettings);
+memoryRecallToggle.addEventListener("change", updateMemorySettings);
 document.querySelector("#image-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const prompt = document.querySelector("#image-prompt").value.trim();

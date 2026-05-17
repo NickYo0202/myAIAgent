@@ -1,7 +1,5 @@
 package com.example.agentplatform.dao.rag;
 
-import com.example.agentplatform.domain.rag.Vector;
-
 import com.example.agentplatform.controller.rag.*;
 import com.example.agentplatform.service.rag.*;
 import com.example.agentplatform.domain.rag.*;

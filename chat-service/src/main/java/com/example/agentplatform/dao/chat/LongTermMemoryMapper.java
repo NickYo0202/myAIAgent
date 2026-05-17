@@ -10,7 +10,6 @@ import com.example.agentplatform.util.chat.embedding.*;
 import com.example.agentplatform.util.chat.redis.*;
 import com.example.agentplatform.util.chat.vector.*;
 
-import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Options;

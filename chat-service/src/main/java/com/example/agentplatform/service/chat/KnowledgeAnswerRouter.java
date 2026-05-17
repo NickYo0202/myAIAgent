@@ -10,28 +10,20 @@ import com.example.agentplatform.util.chat.embedding.*;
 import com.example.agentplatform.util.chat.redis.*;
 import com.example.agentplatform.util.chat.vector.*;
 
-import com.example.agentplatform.common.web.ApiResponse;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.annotation.PostConstruct;
-import org.redisson.api.RLock;
+
 import org.springframework.http.MediaType;
-import org.springframework.stereotype.Component;
+
 import org.springframework.web.bind.annotation.*;
-import reactor.core.publisher.Flux;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.time.Instant;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.sql.Timestamp;
+
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 聊天回答的路由层：先请求 RAG 知识库，只有知识库没有有效答案时才退到长期记忆提示词。

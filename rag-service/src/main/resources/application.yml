@@ -2,6 +2,12 @@ server:
   port: 8083
 
 spring:
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:redis}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
+      database: ${SPRING_DATA_REDIS_DATABASE:0}
   servlet:
     multipart:
       max-file-size: 50MB
@@ -16,3 +22,23 @@ spring:
 rag:
   answer:
     mode: llm
+
+agent:
+  redis:
+    enabled: ${AGENT_REDIS_ENABLED:true}
+    env: ${AGENT_REDIS_ENV:dev}
+    max-value-bytes: ${AGENT_REDIS_MAX_VALUE_BYTES:262144}
+    ttl-jitter-ratio: ${AGENT_REDIS_TTL_JITTER_RATIO:0.10}
+    session:
+      recent-message-ttl-seconds: ${AGENT_REDIS_SESSION_RECENT_MESSAGE_TTL_SECONDS:86400}
+      summary-ttl-seconds: ${AGENT_REDIS_SESSION_SUMMARY_TTL_SECONDS:259200}
+      summary-null-ttl-seconds: ${AGENT_REDIS_SESSION_SUMMARY_NULL_TTL_SECONDS:300}
+      state-ttl-seconds: ${AGENT_REDIS_SESSION_STATE_TTL_SECONDS:3600}
+      lock-ttl-seconds: ${AGENT_REDIS_SESSION_LOCK_TTL_SECONDS:60}
+    rag:
+      embedding-cache-ttl-seconds: ${AGENT_REDIS_RAG_EMBEDDING_CACHE_TTL_SECONDS:604800}
+      result-cache-ttl-seconds: ${AGENT_REDIS_RAG_RESULT_CACHE_TTL_SECONDS:1800}
+    memory:
+      search-cache-ttl-seconds: ${AGENT_REDIS_MEMORY_SEARCH_CACHE_TTL_SECONDS:1800}
+    version:
+      key-ttl-seconds: ${AGENT_REDIS_VERSION_KEY_TTL_SECONDS:0}

@@ -50,9 +50,11 @@ class LongTermMemoryService {
     private final MemoryEmbeddingModel embeddingModel;
     private final MemoryVectorStore vectorStore;
     private final MemoryExtractor extractor;
+    private final MemoryRedisCache redisCache;
 
-    LongTermMemoryService(LongTermMemoryMapper mapper, LongTermMemoryProperties properties) {
+    LongTermMemoryService(LongTermMemoryMapper mapper, LongTermMemoryProperties properties, MemoryRedisCache redisCache) {
         this.properties = properties;
+        this.redisCache = redisCache;
         this.repository = new LongTermMemoryRepository(mapper);
         MemoryEmbeddingModel localEmbedding = new LocalMemoryEmbeddingModel(properties.embeddingDimensions());
         this.embeddingModel = "bge".equalsIgnoreCase(properties.embeddingProvider())
@@ -105,6 +107,10 @@ class LongTermMemoryService {
         if (!properties.enabled() || !settings().enableRecall() || query == null || query.isBlank()) {
             return List.of();
         }
+        Optional<List<LongTermMemoryHit>> cached = redisCache.get(properties.defaultUserId(), query, topK, minScore, properties.defaultScopeType(), properties.defaultScopeId());
+        if (cached.isPresent()) {
+            return cached.get();
+        }
         try {
             MemoryVector queryVector = embeddingModel.embed(query);
             List<MemoryVectorHit> vectorHits = vectorStore.search(properties.defaultUserId(), properties.defaultScopeType(), properties.defaultScopeId(), queryVector, Math.max(topK * 3, topK));
@@ -123,6 +129,7 @@ class LongTermMemoryService {
                     .limit(topK)
                     .toList();
             repository.touch(hits.stream().map(LongTermMemoryHit::memoryId).toList());
+            redisCache.put(properties.defaultUserId(), query, topK, minScore, properties.defaultScopeType(), properties.defaultScopeId(), hits);
             return hits;
         } catch (Exception ignored) {
             return List.of();
@@ -138,6 +145,7 @@ class LongTermMemoryService {
                 // MySQL is the source of truth; failed vector cleanup is retried by status filtering.
             }
             repository.log(memoryId, "DELETE", "user", "{}", "{}");
+            redisCache.incrementVersion(properties.defaultUserId());
         }
         return deleted;
     }
@@ -152,6 +160,9 @@ class LongTermMemoryService {
             }
             repository.log(memory.id(), "DELETE", "user", "{}", "{}");
         });
+        if (count > 0) {
+            redisCache.incrementVersion(properties.defaultUserId());
+        }
         return count;
     }
 
@@ -238,9 +249,11 @@ class LongTermMemoryService {
             String vectorId = vectorStore.upsert(pending, vector);
             repository.markActive(pending.id(), vectorId, properties.collectionName());
             repository.log(pending.id(), "VECTOR_UPSERT", "system", "{}", "{}");
+            redisCache.incrementVersion(properties.defaultUserId());
             return repository.findById(properties.defaultUserId(), pending.id()).orElse(pending);
         } catch (Exception exception) {
             repository.log(pending.id(), "VECTOR_PENDING", "system", exception.getMessage(), "{}");
+            redisCache.incrementVersion(properties.defaultUserId());
             return pending;
         }
     }

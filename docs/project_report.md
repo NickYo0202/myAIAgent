@@ -47,7 +47,6 @@
 
 - MySQL
 - Redis
-- RabbitMQ
 - MinIO
 - Milvus
 - BGE embedding 服务

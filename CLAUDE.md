@@ -37,7 +37,7 @@ Multi-module Maven project (Spring Boot 3.3.5, Java 17). Workflow is intentional
 | `python-agent` | 8100 | FastAPI Plan & Execute / ReAct agent |
 | `frontend` | — | Static SPA served via Nginx at `:8080` |
 
-All services containerized via `Dockerfile.service` (multi-stage: Maven build → thin JRE image). Docker Compose also runs MySQL 8.4, Redis 7.4, RabbitMQ 3.13, MinIO, Milvus 2.6, and a BGE embedding service (`bge-small-zh-v1.5`, 512-dim).
+All services containerized via `Dockerfile.service` (multi-stage: Maven build → thin JRE image). Docker Compose also runs MySQL 8.4, Redis 7.4, MinIO, Milvus 2.6, and a BGE embedding service (`bge-small-zh-v1.5`, 512-dim).
 
 ## Key Design Patterns
 

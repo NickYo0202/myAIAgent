@@ -66,7 +66,7 @@
 
 第八，文生图能力。前端只需要输入描述，后端调用图像生成模型返回图片结果。
 
-第九，本地部署。项目通过 Docker Compose 启动 MySQL、Milvus、BGE、Redis、RabbitMQ、MinIO、Nginx 和各个后端服务。
+第九，本地部署。项目通过 Docker Compose 启动 MySQL、Milvus、BGE、Redis、MinIO、Nginx 和各个后端服务。
 
 ## Q5：RAG 知识库完整链路是什么？
 
@@ -329,7 +329,7 @@ RAG 知识库里：
 
 可以这样回答：
 
-我做的是一个本地可运行的 AI Agent 平台原型，主要面向企业知识库问答和个性化助手场景。项目后端是 Spring Boot 多模块架构，通过 Docker Compose 启动 MySQL、Milvus、BGE、Redis、RabbitMQ、MinIO 和 Nginx。
+我做的是一个本地可运行的 AI Agent 平台原型，主要面向企业知识库问答和个性化助手场景。项目后端是 Spring Boot 多模块架构，通过 Docker Compose 启动 MySQL、Milvus、BGE、Redis、MinIO 和 Nginx。
 
 项目最核心的是 RAG 和长期记忆。RAG 方面，我把知识库从简单上传检索升级成了 MySQL + Milvus + BGE + BM25 的混合检索系统，支持文档上传、切片、向量化、持久化、删除同步、带来源回答和无依据拒答。针对“最新项目、几个项目、电话是多少”这类事实题，我增加了意图识别和确定性回答，减少大模型幻觉和同质化回答。
 

@@ -3,7 +3,10 @@ package com.example.agentplatform.chat;
 import com.example.agentplatform.common.ApiResponse;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PostConstruct;
+import org.redisson.api.RLock;
 import org.springframework.http.MediaType;
+import org.springframework.stereotype.Component;
 import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Flux;
 
@@ -16,21 +19,29 @@ import java.time.Instant;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Timestamp;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 @RestController
 @RequestMapping("/api/chat")
 class ChatController {
-    private final ChatMemoryStore memoryStore = ChatMemoryStore.fromEnv();
-    private final Map<String, ChatSession> sessions = new ConcurrentHashMap<>(memoryStore.loadSessions());
+    private final ChatMemoryStore memoryStore;
+    private final Map<String, ChatSession> sessions;
     private final QueryRewriteService queryRewriteService = new QueryRewriteService();
     private final KnowledgeAnswerRouter knowledgeAnswerRouter = new KnowledgeAnswerRouter();
-    private final MemoryService memoryService = new MemoryService(memoryStore, sessions);
+    private final MemoryService memoryService;
     private final LongTermMemoryService longTermMemoryService;
+    private final ChatRedisCache redisCache;
+    private final ChatSessionLock sessionLock;
 
-    ChatController(LongTermMemoryService longTermMemoryService) {
+    ChatController(LongTermMemoryService longTermMemoryService, ChatMemoryStore memoryStore, ChatRedisCache redisCache, ChatSessionLock sessionLock) {
         this.longTermMemoryService = longTermMemoryService;
+        this.memoryStore = memoryStore;
+        this.sessions = new ConcurrentHashMap<>(memoryStore.loadSessions());
+        this.memoryService = new MemoryService(memoryStore, sessions);
+        this.redisCache = redisCache;
+        this.sessionLock = sessionLock;
     }
 
     @PostMapping("/session")
@@ -40,25 +51,48 @@ class ChatController {
         ChatSession session = new ChatSession(id, title, "", Instant.now(), Instant.now(), new ArrayList<>());
         sessions.put(id, session);
         memoryStore.saveSessions(sessions);
+        redisCache.saveSession(session, recentMessages(session, 10));
         return ApiResponse.success(session);
     }
 
     @PostMapping("/send")
     ApiResponse<ChatMessage> send(@RequestBody SendMessageRequest request) {
         ChatSession session = session(request.sessionId(), "Recovered Chat");
-        ChatMessage userMessage = new ChatMessage(UUID.randomUUID().toString(), "user", request.content(), estimateTokens(request.content()), false, Map.of(), Instant.now());
-        session.messages().add(userMessage);
-        List<ChatMessage> recent = recentMessages(session, 10);
-        String rewrittenQuery = queryRewriteService.rewrite(request.content(), recent, session.summary());
-        List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70);
-        String memoryContext = longTermMemoryService.buildPromptContext(memories);
-        String answer = knowledgeAnswerRouter.answer(request.content(), rewrittenQuery, session.summary(), recent, memoryContext);
-        ChatMessage assistantMessage = new ChatMessage(UUID.randomUUID().toString(), "assistant", answer, estimateTokens(answer), false, Map.of("rewrittenQuery", rewrittenQuery), Instant.now());
-        session.messages().add(assistantMessage);
-        updateSession(session, memoryService.updateSummaryIfNeeded(session));
-        longTermMemoryService.captureAfterChat(session, userMessage.id(), request.content(), answer);
-        memoryStore.saveSessions(sessions);
-        return ApiResponse.success(assistantMessage);
+        ChatLockAttempt lock = sessionLock.tryLock(session.id());
+        if (lock.conflict()) {
+            return ApiResponse.failure("当前会话正在生成中，请稍后再试");
+        }
+        try {
+            redisCache.markGenerating(session.id());
+            ChatMessage userMessage = new ChatMessage(UUID.randomUUID().toString(), "user", request.content(), estimateTokens(request.content()), false, Map.of(), Instant.now());
+            session.messages().add(userMessage);
+            List<ChatMessage> recent = recentMessages(session, 10);
+            String rewrittenQuery = queryRewriteService.rewrite(request.content(), recent, session.summary());
+            List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70);
+            String memoryContext = longTermMemoryService.buildPromptContext(memories);
+            String answer = knowledgeAnswerRouter.answer(request.content(), rewrittenQuery, session.summary(), recent, memoryContext);
+            ChatMessage assistantMessage = new ChatMessage(UUID.randomUUID().toString(), "assistant", answer, estimateTokens(answer), false, Map.of("rewrittenQuery", rewrittenQuery), Instant.now());
+            session.messages().add(assistantMessage);
+            ChatSession updated = updateSession(session, memoryService.updateSummaryIfNeeded(session));
+            longTermMemoryService.captureAfterChat(updated, userMessage.id(), request.content(), answer);
+            memoryStore.saveSessions(sessions);
+            redisCache.saveSession(updated, recentMessages(updated, 10));
+            return ApiResponse.success(assistantMessage);
+        } finally {
+            lock.lock().ifPresent(item -> {
+                try {
+                    if (item.isHeldByCurrentThread()) {
+                        item.unlock();
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        }
+    }
+
+    @GetMapping("/session/{sessionId}/state")
+    ApiResponse<Map<String, Object>> state(@PathVariable("sessionId") String sessionId) {
+        return ApiResponse.success(redisCache.state(sessionId).orElseGet(() -> Map.of("status", "UNKNOWN")));
     }
 
     @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -84,8 +118,10 @@ class ChatController {
         return new ArrayList<>(session.messages().subList(from, session.messages().size()));
     }
 
-    private void updateSession(ChatSession session, String summary) {
-        sessions.put(session.id(), new ChatSession(session.id(), session.title(), summary, session.createTime(), Instant.now(), session.messages()));
+    private ChatSession updateSession(ChatSession session, String summary) {
+        ChatSession updated = new ChatSession(session.id(), session.title(), summary, session.createTime(), Instant.now(), session.messages());
+        sessions.put(session.id(), updated);
+        return updated;
     }
 
     private int estimateTokens(String text) {
@@ -142,8 +178,12 @@ record UserMemory(String id, String userId, String memoryType, String content, d
 @RestController
 @RequestMapping("/api/query")
 class QueryRewriteController {
-    private final ChatMemoryStore memoryStore = ChatMemoryStore.fromEnv();
+    private final ChatMemoryStore memoryStore;
     private final QueryRewriteService rewriteService = new QueryRewriteService();
+
+    QueryRewriteController(ChatMemoryStore memoryStore) {
+        this.memoryStore = memoryStore;
+    }
 
     @PostMapping("/rewrite")
     ApiResponse<QueryRewriteResponse> rewrite(@RequestBody QueryRewriteRequest request) {
@@ -163,13 +203,16 @@ class QueryRewriteController {
 @RestController
 @RequestMapping("/api/memory")
 class MemoryController {
-    private final ChatMemoryStore memoryStore = ChatMemoryStore.fromEnv();
-    private final Map<String, ChatSession> sessions = new ConcurrentHashMap<>(memoryStore.loadSessions());
-    private final MemoryService memoryService = new MemoryService(memoryStore, sessions);
+    private final ChatMemoryStore memoryStore;
+    private final Map<String, ChatSession> sessions;
+    private final MemoryService memoryService;
     private final LongTermMemoryService longTermMemoryService;
 
-    MemoryController(LongTermMemoryService longTermMemoryService) {
+    MemoryController(LongTermMemoryService longTermMemoryService, ChatMemoryStore memoryStore) {
         this.longTermMemoryService = longTermMemoryService;
+        this.memoryStore = memoryStore;
+        this.sessions = new ConcurrentHashMap<>(memoryStore.loadSessions());
+        this.memoryService = new MemoryService(memoryStore, sessions);
     }
 
     @PostMapping("/summary/update")
@@ -370,22 +413,60 @@ class MemoryService {
     }
 }
 
+@Component
 class ChatMemoryStore {
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ChatSessionMapper mapper;
     private final Path sessionsPath;
     private final Path memoriesPath;
 
-    private ChatMemoryStore(Path sessionsPath, Path memoriesPath) {
+    ChatMemoryStore(ChatSessionMapper mapper) {
+        this(mapper, Path.of(System.getenv().getOrDefault("CHAT_MEMORY_PATH", "/data/chat")));
+    }
+
+    ChatMemoryStore(ChatSessionMapper mapper, Path basePath) {
+        this.mapper = mapper;
+        this.sessionsPath = basePath.resolve("sessions.json");
+        this.memoriesPath = basePath.resolve("user_memories.json");
+    }
+
+    private ChatMemoryStore(ChatSessionMapper mapper, Path sessionsPath, Path memoriesPath) {
+        this.mapper = mapper;
         this.sessionsPath = sessionsPath;
         this.memoriesPath = memoriesPath;
     }
 
     static ChatMemoryStore fromEnv() {
         Path base = Path.of(System.getenv().getOrDefault("CHAT_MEMORY_PATH", "/data/chat"));
-        return new ChatMemoryStore(base.resolve("sessions.json"), base.resolve("user_memories.json"));
+        return new ChatMemoryStore(null, base.resolve("sessions.json"), base.resolve("user_memories.json"));
+    }
+
+    @PostConstruct
+    void initialize() {
+        if (mapper == null) {
+            return;
+        }
+        mapper.createSessionTable();
+        mapper.createMessageTable();
+        if (mapper.loadSessions().isEmpty() && Files.exists(sessionsPath)) {
+            Map<String, ChatSession> legacy = loadJsonSessions();
+            if (!legacy.isEmpty()) {
+                saveSessions(legacy);
+            }
+        }
     }
 
     Map<String, ChatSession> loadSessions() {
+        if (mapper != null) {
+            Map<String, ChatSession> loaded = loadMysqlSessions();
+            if (!loaded.isEmpty()) {
+                return loaded;
+            }
+        }
+        return loadJsonSessions();
+    }
+
+    private Map<String, ChatSession> loadJsonSessions() {
         if (!Files.exists(sessionsPath)) {
             return Map.of();
         }
@@ -414,6 +495,14 @@ class ChatMemoryStore {
     }
 
     void saveSessions(Map<String, ChatSession> sessions) {
+        if (mapper != null) {
+            saveMysqlSessions(sessions);
+            return;
+        }
+        saveJsonSessions(sessions);
+    }
+
+    private void saveJsonSessions(Map<String, ChatSession> sessions) {
         try {
             Files.createDirectories(sessionsPath.getParent());
             List<Map<String, Object>> rows = sessions.values().stream().map(session -> {
@@ -438,6 +527,58 @@ class ChatMemoryStore {
             }).toList();
             Files.writeString(sessionsPath, objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(rows), StandardCharsets.UTF_8);
         } catch (Exception ignored) {
+        }
+    }
+
+    private Map<String, ChatSession> loadMysqlSessions() {
+        try {
+            Map<String, List<ChatMessage>> messages = new LinkedHashMap<>();
+            for (Map<String, Object> row : mapper.loadMessages()) {
+                String sessionId = value(columnValue(row, "session_id"));
+                if (sessionId.isBlank()) {
+                    continue;
+                }
+                messages.computeIfAbsent(sessionId, ignored -> new ArrayList<>()).add(new ChatMessage(
+                        value(columnValue(row, "id")),
+                        value(columnValue(row, "role")),
+                        value(columnValue(row, "content")),
+                        intValue(columnValue(row, "token_count")),
+                        boolValue(columnValue(row, "summarized")),
+                        readMap(value(columnValue(row, "metadata"))),
+                        instantValue(columnValue(row, "create_time"))
+                ));
+            }
+            Map<String, ChatSession> result = new LinkedHashMap<>();
+            for (Map<String, Object> row : mapper.loadSessions()) {
+                String id = value(columnValue(row, "id"));
+                if (id.isBlank()) {
+                    continue;
+                }
+                result.put(id, new ChatSession(
+                        id,
+                        value(columnValue(row, "title")),
+                        value(columnValue(row, "summary")),
+                        instantValue(columnValue(row, "create_time")),
+                        instantValue(columnValue(row, "update_time")),
+                        new ArrayList<>(messages.getOrDefault(id, List.of()))
+                ));
+            }
+            return result;
+        } catch (Exception ignored) {
+            return Map.of();
+        }
+    }
+
+    private void saveMysqlSessions(Map<String, ChatSession> sessions) {
+        for (ChatSession session : sessions.values()) {
+            mapper.upsertSession(session.id(), session.title(), session.summary(), Timestamp.from(session.createTime()), Timestamp.from(session.updateTime()));
+            mapper.deleteMessages(session.id());
+            List<ChatMessageRow> messages = session.messages().stream()
+                    .map(message -> new ChatMessageRow(message.id(), message.role(), message.content(), message.tokenCount(), message.summarized(), writeJson(message.metadata()), Timestamp.from(message.createTime())))
+                    .toList();
+            if (!messages.isEmpty()) {
+                mapper.insertMessages(session.id(), messages);
+            }
         }
     }
 
@@ -513,6 +654,52 @@ class ChatMemoryStore {
             return Instant.parse(String.valueOf(value));
         } catch (Exception ignored) {
             return Instant.now();
+        }
+    }
+
+    private Object columnValue(Map<String, Object> row, String column) {
+        if (row.containsKey(column)) {
+            return row.get(column);
+        }
+        String camel = toCamelCase(column);
+        if (row.containsKey(camel)) {
+            return row.get(camel);
+        }
+        return row.get(column.toUpperCase(Locale.ROOT));
+    }
+
+    private String toCamelCase(String value) {
+        StringBuilder result = new StringBuilder();
+        boolean upperNext = false;
+        for (char ch : value.toCharArray()) {
+            if (ch == '_') {
+                upperNext = true;
+            } else if (upperNext) {
+                result.append(Character.toUpperCase(ch));
+                upperNext = false;
+            } else {
+                result.append(ch);
+            }
+        }
+        return result.toString();
+    }
+
+    private String writeJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value == null ? Map.of() : value);
+        } catch (Exception ignored) {
+            return "{}";
+        }
+    }
+
+    private Map<String, Object> readMap(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<>() {});
+        } catch (Exception ignored) {
+            return Map.of();
         }
     }
 }

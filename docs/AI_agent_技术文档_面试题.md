@@ -13,7 +13,7 @@
 - Agent 执行：Java Agent 服务代理到 Python FastAPI Agent，支持简单 Plan & Execute / ReAct。
 - 文生图：前端输入描述，后端调用通义千问 / DashScope 文生图接口返回图片。
 - 多模型调用：对话模型优先 DeepSeek，失败后兜底 Qwen。
-- 基础设施：Docker Compose 启动 MySQL、Milvus、BGE embedding 服务、Redis、RabbitMQ、MinIO、Nginx 等。
+- 基础设施：Docker Compose 启动 MySQL、Milvus、BGE embedding 服务、Redis、MinIO、Nginx 等。
 - 工作流：当前阶段明确不做，后端 `workflow-service`、Nginx 路由、Docker 服务和数据库设计已移除。
 
 当前项目重点完成的是“核心 RAG 能力”“长期记忆 MVP”和“本地完整服务启动链路”。真实模型流式输出、完整模型管理后台、生产级权限体系等仍属于后续增强方向。

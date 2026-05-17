@@ -1,6 +1,9 @@
 package com.example.agentplatform.rag;
 
 import com.example.agentplatform.common.ApiResponse;
+import com.example.agentplatform.common.redis.AgentRedisKeys;
+import com.example.agentplatform.common.redis.AgentRedisProperties;
+import com.example.agentplatform.common.redis.AgentRedisTtl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.Gson;
@@ -25,9 +28,13 @@ import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 import org.springframework.context.annotation.Bean;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
+import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -50,14 +57,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 @SpringBootApplication
+@ConfigurationPropertiesScan(basePackages = "com.example.agentplatform")
 public class RagApplication {
     public static void main(String[] args) {
         SpringApplication.run(RagApplication.class, args);
     }
 
     @Bean
-    RagRuntime ragRuntime(RagMapper ragMapper, @Value("${rag.answer.mode:llm}") String answerMode) {
-        return RagRuntime.fromEnv(ragMapper, answerMode);
+    RagRuntime ragRuntime(RagMapper ragMapper, @Value("${rag.answer.mode:llm}") String answerMode, RagRedisCache redisCache) {
+        return RagRuntime.fromEnv(ragMapper, answerMode, redisCache);
     }
 }
 
@@ -194,11 +202,12 @@ class RagRuntime {
         this.answerMode = answerMode == null || answerMode.isBlank() ? "llm" : answerMode.trim();
     }
 
-    static RagRuntime fromEnv(RagMapper ragMapper, String answerMode) {
+    static RagRuntime fromEnv(RagMapper ragMapper, String answerMode, RagRedisCache redisCache) {
         EmbeddingModel localEmbedding = new LocalEmbeddingModel();
         EmbeddingModel embeddingModel = "bge".equalsIgnoreCase(envOrDefault("RAG_EMBEDDING_PROVIDER", "local"))
                 ? new FallbackEmbeddingModel(new BgeEmbeddingModel(), localEmbedding)
                 : localEmbedding;
+        embeddingModel = new CachedEmbeddingModel(embeddingModel, redisCache, envOrDefault("RAG_EMBEDDING_MODEL", envOrDefault("BGE_MODEL", "local")));
         InMemoryVectorStore fallbackStore = new InMemoryVectorStore(new SimpleReranker());
         VectorStore vectorStore = "milvus".equalsIgnoreCase(envOrDefault("RAG_VECTOR_STORE", "local"))
                 ? new FallbackVectorStore(new MilvusVectorStore(embeddingModel.dimensions()), fallbackStore)
@@ -214,7 +223,8 @@ class RagRuntime {
                 intEnvOrDefault("RAG_CHUNK_OVERLAP", 80),
                 doubleEnvOrDefault("RAG_HYBRID_DENSE_WEIGHT", 0.65),
                 doubleEnvOrDefault("RAG_HYBRID_BM25_WEIGHT", 0.35),
-                doubleEnvOrDefault("RAG_MIN_SCORE", 0.65)
+                doubleEnvOrDefault("RAG_MIN_SCORE", 0.65),
+                redisCache
         ), answerMode);
     }
 
@@ -256,6 +266,196 @@ class RagRuntime {
     }
 }
 
+@Component
+class RagRedisCache {
+    private final StringRedisTemplate redisTemplate;
+    private final ObjectMapper objectMapper;
+    private final AgentRedisProperties properties;
+    private final AgentRedisKeys keys;
+
+    RagRedisCache(ObjectProvider<StringRedisTemplate> redisTemplate, ObjectMapper objectMapper, AgentRedisProperties properties) {
+        this.redisTemplate = redisTemplate.getIfAvailable();
+        this.objectMapper = objectMapper;
+        this.properties = properties;
+        this.keys = new AgentRedisKeys(properties.getEnv());
+    }
+
+    Optional<Vector> getEmbedding(String model, String text) {
+        if (!enabled()) {
+            return Optional.empty();
+        }
+        try {
+            String value = redisTemplate.opsForValue().get(keys.embedding(model, text));
+            if (value == null || value.isBlank()) {
+                return Optional.empty();
+            }
+            return Optional.of(new Vector(objectMapper.readValue(value, double[].class)));
+        } catch (Exception ignored) {
+            return Optional.empty();
+        }
+    }
+
+    void putEmbedding(String model, String text, Vector vector) {
+        if (!enabled() || vector == null) {
+            return;
+        }
+        putJson(keys.embedding(model, text), vector.values(), properties.getRag().getEmbeddingCacheTtlSeconds());
+    }
+
+    Optional<List<ChunkHit>> getRetrieve(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK) {
+        if (!enabled()) {
+            return Optional.empty();
+        }
+        try {
+            String value = redisTemplate.opsForValue().get(retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK));
+            if (value == null || value.isBlank()) {
+                return Optional.empty();
+            }
+            List<Map<String, Object>> rows = objectMapper.readValue(value, new TypeReference<>() {});
+            return Optional.of(rows.stream().map(this::chunkHit).toList());
+        } catch (Exception ignored) {
+            return Optional.empty();
+        }
+    }
+
+    void putRetrieve(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK, List<ChunkHit> hits) {
+        if (!enabled()) {
+            return;
+        }
+        putJson(retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK), hits == null ? List.of() : hits, properties.getRag().getResultCacheTtlSeconds());
+    }
+
+    void incrementKbVersion(String kbId) {
+        if (!enabled()) {
+            return;
+        }
+        try {
+            String key = keys.kbVersion(kbId);
+            redisTemplate.opsForValue().increment(key);
+            Duration ttl = AgentRedisTtl.ttl(properties.getVersion().getKeyTtlSeconds(), properties.getTtlJitterRatio());
+            if (!ttl.isZero()) {
+                redisTemplate.expire(key, ttl);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String retrieveKey(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK) {
+        long version = kbVersion(kbId);
+        String hash = keys.hash(String.join("|", query == null ? "" : query, String.valueOf(vectorTopN), String.valueOf(keywordTopN), String.valueOf(finalTopK), envOrDefault("RAG_EMBEDDING_MODEL", envOrDefault("BGE_MODEL", "local"))));
+        return keys.ragResult(kbId, version, hash);
+    }
+
+    private long kbVersion(String kbId) {
+        try {
+            String key = keys.kbVersion(kbId);
+            String value = redisTemplate.opsForValue().get(key);
+            if (value == null || value.isBlank()) {
+                redisTemplate.opsForValue().setIfAbsent(key, "1");
+                return 1;
+            }
+            return Long.parseLong(value);
+        } catch (Exception ignored) {
+            return 1;
+        }
+    }
+
+    private void putJson(String key, Object value, long ttlSeconds) {
+        try {
+            String json = objectMapper.writeValueAsString(value);
+            if (json.getBytes(StandardCharsets.UTF_8).length > properties.getMaxValueBytes()) {
+                return;
+            }
+            Duration ttl = AgentRedisTtl.ttl(ttlSeconds, properties.getTtlJitterRatio());
+            if (ttl.isZero()) {
+                redisTemplate.opsForValue().set(key, json);
+            } else {
+                redisTemplate.opsForValue().set(key, json, ttl);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private ChunkHit chunkHit(Map<String, Object> row) {
+        return new ChunkHit(
+                stringValue(row.get("chunkId")),
+                stringValue(row.get("docId")),
+                stringValue(row.get("kbId")),
+                stringValue(row.get("content")),
+                stringValue(row.get("source")),
+                stringValue(row.get("section")),
+                intValue(row.get("page")),
+                intValue(row.get("chunkIndex")),
+                doubleValue(row.get("vectorScore")),
+                doubleValue(row.get("keywordScore")),
+                doubleValue(row.get("rerankScore"))
+        );
+    }
+
+    private String stringValue(Object value) {
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private int intValue(Object value) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value));
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private double doubleValue(Object value) {
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        try {
+            return Double.parseDouble(String.valueOf(value));
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private boolean enabled() {
+        return properties.isEnabled() && redisTemplate != null;
+    }
+
+    private String envOrDefault(String name, String fallback) {
+        String value = Optional.ofNullable(System.getenv(name)).orElse("").trim();
+        return value.isBlank() ? fallback : value;
+    }
+}
+
+class CachedEmbeddingModel implements EmbeddingModel {
+    private final EmbeddingModel delegate;
+    private final RagRedisCache cache;
+    private final String modelName;
+
+    CachedEmbeddingModel(EmbeddingModel delegate, RagRedisCache cache, String modelName) {
+        this.delegate = delegate;
+        this.cache = cache;
+        this.modelName = modelName == null || modelName.isBlank() ? "local" : modelName;
+    }
+
+    @Override
+    public Vector embed(String text) {
+        Optional<Vector> cached = cache.getEmbedding(modelName, text);
+        if (cached.isPresent()) {
+            return cached.get();
+        }
+        Vector vector = delegate.embed(text);
+        cache.putEmbedding(modelName, text, vector);
+        return vector;
+    }
+
+    @Override
+    public int dimensions() {
+        return delegate.dimensions();
+    }
+}
+
 class KnowledgeBase {
     private final Map<String, DocumentSummary> documents = new ConcurrentHashMap<>();
     private final Chunker chunker;
@@ -271,8 +471,9 @@ class KnowledgeBase {
     private final double denseWeight;
     private final double bm25Weight;
     private final double minScore;
+    private final RagRedisCache redisCache;
 
-    KnowledgeBase(Chunker chunker, EmbeddingModel embeddingModel, VectorStore vectorStore, DocumentCatalog documentCatalog, ChunkCatalog chunkCatalog, EvalCatalog evalCatalog, int chunkSize, int chunkOverlap, double denseWeight, double bm25Weight, double minScore) {
+    KnowledgeBase(Chunker chunker, EmbeddingModel embeddingModel, VectorStore vectorStore, DocumentCatalog documentCatalog, ChunkCatalog chunkCatalog, EvalCatalog evalCatalog, int chunkSize, int chunkOverlap, double denseWeight, double bm25Weight, double minScore, RagRedisCache redisCache) {
         this.chunker = chunker;
         this.embeddingModel = embeddingModel;
         this.vectorStore = vectorStore;
@@ -284,6 +485,7 @@ class KnowledgeBase {
         this.denseWeight = denseWeight;
         this.bm25Weight = bm25Weight;
         this.minScore = minScore;
+        this.redisCache = redisCache;
         restoreDocuments();
         restoreChunks();
         bm25Index.rebuild(chunks.values());
@@ -320,6 +522,7 @@ class KnowledgeBase {
         bm25Index.rebuild(chunks.values());
         persistDocuments();
         persistChunks();
+        redisCache.incrementKbVersion("default");
         return new DocumentIngestResult(source.id(), source.name(), drafts.size(), chunkIds);
     }
 
@@ -331,6 +534,11 @@ class KnowledgeBase {
         if (query.isBlank() || documents.isEmpty()) {
             return List.of();
         }
+        String kbId = firstNotBlank(request.kbId(), "default");
+        Optional<List<ChunkHit>> cached = redisCache.getRetrieve(kbId, query, vectorTopN, keywordTopN, finalTopK);
+        if (cached.isPresent()) {
+            return cached.get();
+        }
         Map<String, MutableChunkHit> merged = new LinkedHashMap<>();
         for (KnowledgeChunk chunk : search(query, vectorTopN)) {
             MutableChunkHit hit = merged.computeIfAbsent(chunk.id(), id -> MutableChunkHit.from(chunk));
@@ -340,12 +548,14 @@ class KnowledgeBase {
             MutableChunkHit hit = merged.computeIfAbsent(bm25Hit.chunkId(), id -> MutableChunkHit.from(bm25Hit.toKnowledgeChunk()));
             hit.keywordScore = Math.max(hit.keywordScore, bm25Hit.keywordScore());
         }
-        return merged.values().stream()
+        List<ChunkHit> hits = merged.values().stream()
                 .map(hit -> hit.toHit(query, denseWeight, bm25Weight))
                 .filter(hit -> hit.rerankScore() >= minScore)
                 .sorted(Comparator.comparingDouble(ChunkHit::rerankScore).reversed())
                 .limit(finalTopK)
                 .toList();
+        redisCache.putRetrieve(kbId, query, vectorTopN, keywordTopN, finalTopK, hits);
+        return hits;
     }
 
     List<ChunkHit> rerank(String query, List<ChunkHit> inputChunks, int finalTopK) {
@@ -455,6 +665,7 @@ class KnowledgeBase {
         bm25Index.rebuild(chunks.values());
         persistDocuments();
         persistChunks();
+        redisCache.incrementKbVersion("default");
         return new DocumentDeleteResult(documentId, existing.name(), existing.chunkCount());
     }
 

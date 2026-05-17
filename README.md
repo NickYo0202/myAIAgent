@@ -50,7 +50,7 @@ cd docker
 docker compose up --build
 ```
 
-默认命令会启动完整平台应用、Python Agent、MySQL、Redis、RabbitMQ、MinIO、Milvus、轻量 BGE embedding 服务、Nginx。聊天服务优先调用 DeepSeek，DeepSeek 请求失败时自动降级到 Qwen。启动前请配置模型 Key：
+默认命令会启动完整平台应用、Python Agent、MySQL、Redis、MinIO、Milvus、轻量 BGE embedding 服务、Nginx。聊天服务优先调用 DeepSeek，DeepSeek 请求失败时自动降级到 Qwen。启动前请配置模型 Key：
 
 ```bash
 export DEEPSEEK_API_KEY=你的_deepseek_key
@@ -110,4 +110,3 @@ export BGE_DIMENSIONS=512
 - 将 `rag-service` 的简单重排升级为独立 Rerank 模型服务
 - 将 `python-agent` 的启发式规划替换为 LangGraph 状态图
 - 将 `auth-service` 演示 token 替换为 JWT + RBAC
-- 将 `image-service` 队列任务接入 RabbitMQ + ComfyUI

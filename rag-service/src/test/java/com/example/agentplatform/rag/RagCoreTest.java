@@ -66,7 +66,114 @@ class RagCoreTest {
         assertNotEquals(latest, workCount);
     }
 
+    @Test
+    void cachedEmbeddingModelReadsAndWritesThroughCache() {
+        CountingEmbeddingModel delegate = new CountingEmbeddingModel();
+        InMemoryRagRedisCache cache = new InMemoryRagRedisCache();
+        CachedEmbeddingModel model = new CachedEmbeddingModel(delegate, cache, "test-model");
+
+        Vector first = model.embed("同一个问题");
+        Vector second = model.embed("同一个问题");
+
+        assertArrayEquals(first.values(), second.values());
+        assertEquals(1, delegate.calls);
+        assertEquals(1, cache.puts);
+    }
+
+    @Test
+    void retrieveCacheKeyChangesWhenKbVersionChanges() {
+        InMemoryRagRedisCache cache = new InMemoryRagRedisCache();
+        List<ChunkHit> hits = List.of(new ChunkHit("c1", "doc-1", "default", "Redis 缓存", "doc.md", "正文", 0, 1, 0.8, 0.2, 0.7));
+
+        cache.putRetrieve("default", "Redis 怎么设计", 20, 20, 5, hits);
+        assertTrue(cache.getRetrieve("default", "Redis 怎么设计", 20, 20, 5).isPresent());
+
+        cache.incrementKbVersion("default");
+
+        assertTrue(cache.getRetrieve("default", "Redis 怎么设计", 20, 20, 5).isEmpty());
+    }
+
     private KnowledgeChunk chunk(String id, String section, String content) {
         return new KnowledgeChunk(id, "doc-1", "default", "resume.md", "resume.md", section, 0, 1, content, List.of(), 10, Map.of(), id, "", 0);
+    }
+
+    private static final class CountingEmbeddingModel implements EmbeddingModel {
+        private int calls = 0;
+
+        @Override
+        public Vector embed(String text) {
+            calls++;
+            return new Vector(new double[]{text.length(), calls});
+        }
+
+        @Override
+        public int dimensions() {
+            return 2;
+        }
+    }
+
+    private static final class InMemoryRagRedisCache extends RagRedisCache {
+        private final Map<String, Vector> embeddings = new java.util.HashMap<>();
+        private final Map<String, List<ChunkHit>> retrieveResults = new java.util.HashMap<>();
+        private final Map<String, Long> versions = new java.util.HashMap<>();
+        private int puts = 0;
+
+        InMemoryRagRedisCache() {
+            super(emptyRedisProvider(), new com.fasterxml.jackson.databind.ObjectMapper(), new com.example.agentplatform.common.redis.AgentRedisProperties());
+        }
+
+        @Override
+        java.util.Optional<Vector> getEmbedding(String model, String text) {
+            return java.util.Optional.ofNullable(embeddings.get(model + "|" + text));
+        }
+
+        @Override
+        void putEmbedding(String model, String text, Vector vector) {
+            puts++;
+            embeddings.put(model + "|" + text, vector);
+        }
+
+        @Override
+        java.util.Optional<List<ChunkHit>> getRetrieve(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK) {
+            return java.util.Optional.ofNullable(retrieveResults.get(retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK)));
+        }
+
+        @Override
+        void putRetrieve(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK, List<ChunkHit> hits) {
+            retrieveResults.put(retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK), hits);
+        }
+
+        @Override
+        void incrementKbVersion(String kbId) {
+            versions.put(kbId, versions.getOrDefault(kbId, 1L) + 1);
+        }
+
+        private String retrieveKey(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK) {
+            return kbId + "|" + versions.getOrDefault(kbId, 1L) + "|" + query + "|" + vectorTopN + "|" + keywordTopN + "|" + finalTopK;
+        }
+
+        private static org.springframework.beans.factory.ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> emptyRedisProvider() {
+            return new org.springframework.beans.factory.ObjectProvider<>() {
+                @Override
+                public org.springframework.data.redis.core.StringRedisTemplate getObject(Object... args) {
+                    return null;
+                }
+
+                @Override
+                public org.springframework.data.redis.core.StringRedisTemplate getIfAvailable() {
+                    return null;
+                }
+
+                @Override
+                public org.springframework.data.redis.core.StringRedisTemplate getIfUnique() {
+                    return null;
+                }
+
+                @Override
+                public org.springframework.data.redis.core.StringRedisTemplate getObject() {
+                    return null;
+                }
+            };
+        }
     }
 }

@@ -43,6 +43,26 @@ agent:
     duplicate-score: ${AGENT_MEMORY_DUPLICATE_SCORE:0.92}
     max-tokens: ${AGENT_MEMORY_MAX_TOKENS:1000}
     collection-name: ${AGENT_MEMORY_COLLECTION:user_memory_vector}
+    async:
+      core-size: ${AGENT_MEMORY_ASYNC_CORE_SIZE:1}
+      max-size: ${AGENT_MEMORY_ASYNC_MAX_SIZE:4}
+      queue-capacity: ${AGENT_MEMORY_ASYNC_QUEUE_CAPACITY:100}
+      keep-alive-seconds: ${AGENT_MEMORY_ASYNC_KEEP_ALIVE_SECONDS:60}
+      thread-name-prefix: ${AGENT_MEMORY_ASYNC_THREAD_NAME_PREFIX:memory-extract-}
+    extractor:
+      enabled: ${AGENT_MEMORY_EXTRACTOR_ENABLED:true}
+      connect-timeout-seconds: ${AGENT_MEMORY_EXTRACTOR_CONNECT_TIMEOUT_SECONDS:15}
+      read-timeout-seconds: ${AGENT_MEMORY_EXTRACTOR_READ_TIMEOUT_SECONDS:60}
+      primary-provider: ${AGENT_MEMORY_EXTRACTOR_PRIMARY_PROVIDER:deepseek}
+      fallback-provider: ${AGENT_MEMORY_EXTRACTOR_FALLBACK_PROVIDER:qwen}
+      deepseek:
+        base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+        api-key: ${DEEPSEEK_API_KEY:}
+        model: ${DEEPSEEK_MODEL:deepseek-chat}
+      qwen:
+        base-url: ${QWEN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+        api-key: ${QWEN_API_KEY:}
+        model: ${QWEN_MODEL:qwen3.6-plus}
     embedding:
       provider: ${AGENT_MEMORY_EMBEDDING_PROVIDER:bge}
       base-url: ${BGE_BASE_URL:http://bge-service/v1}

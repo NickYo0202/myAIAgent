@@ -15,6 +15,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import jakarta.annotation.PostConstruct;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -26,7 +30,8 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 @Component
 /**
@@ -35,6 +40,7 @@ import java.util.concurrent.CompletableFuture;
  */
 
 public class LongTermMemoryService {
+    private static final Logger log = LoggerFactory.getLogger(LongTermMemoryService.class);
     private static final Set<String> MEMORY_TYPES = Set.of(
             "project", "preference", "constraint", "technical_decision", "profile", "todo", "fact", "other"
     );
@@ -48,20 +54,38 @@ public class LongTermMemoryService {
     private final MemoryVectorStore vectorStore;
     private final MemoryExtractor extractor;
     private final MemoryRedisCache redisCache;
+    private final Executor memoryExecutor;
 
-    public LongTermMemoryService(LongTermMemoryMapper mapper, LongTermMemoryProperties properties, MemoryRedisCache redisCache) {
+    @Autowired
+    public LongTermMemoryService(LongTermMemoryMapper mapper, LongTermMemoryProperties properties, MemoryRedisCache redisCache,
+                                 @Qualifier(LongTermMemoryAsyncConfig.MEMORY_EXTRACTOR_EXECUTOR) Executor memoryExecutor) {
+        this(mapper, properties, redisCache, memoryExecutor, defaultEmbeddingModel(properties), defaultVectorStore(properties));
+    }
+
+    public LongTermMemoryService(LongTermMemoryMapper mapper, LongTermMemoryProperties properties, MemoryRedisCache redisCache,
+                                 Executor memoryExecutor, MemoryEmbeddingModel embeddingModel, MemoryVectorStore vectorStore) {
         this.properties = properties;
         this.redisCache = redisCache;
         this.repository = new LongTermMemoryRepository(mapper);
+        this.memoryExecutor = memoryExecutor;
+        this.embeddingModel = embeddingModel;
+        this.vectorStore = vectorStore;
+        this.extractor = new MemoryExtractor(properties);
+    }
+
+    private static MemoryEmbeddingModel defaultEmbeddingModel(LongTermMemoryProperties properties) {
         MemoryEmbeddingModel localEmbedding = new LocalMemoryEmbeddingModel(properties.embeddingDimensions());
-        this.embeddingModel = "bge".equalsIgnoreCase(properties.embeddingProvider())
+        return "bge".equalsIgnoreCase(properties.embeddingProvider())
                 ? new FallbackMemoryEmbeddingModel(new BgeMemoryEmbeddingModel(properties), localEmbedding)
                 : localEmbedding;
-        this.vectorStore = new FallbackMemoryVectorStore(
+    }
+
+    private static MemoryVectorStore defaultVectorStore(LongTermMemoryProperties properties) {
+        MemoryEmbeddingModel embeddingModel = defaultEmbeddingModel(properties);
+        return new FallbackMemoryVectorStore(
                 new MilvusMemoryVectorStore(properties, embeddingModel.dimensions()),
                 new LocalMemoryVectorStore()
         );
-        this.extractor = new MemoryExtractor(properties);
     }
 
     @PostConstruct
@@ -200,14 +224,29 @@ public class LongTermMemoryService {
             return;
         }
         if (isExplicitSave(userContent)) {
-            extractor.extract(userContent, assistantAnswer, session == null ? "" : session.summary(), true)
-                    .filter(MemoryCandidate::shouldSave)
-                    .ifPresent(candidate -> saveCandidate(candidate.withSource(session == null ? null : session.id(), userMessageId, "chat_explicit")));
+            try {
+                extractor.extract(userContent, assistantAnswer, session == null ? "" : session.summary(), true)
+                        .filter(MemoryCandidate::shouldSave)
+                        .ifPresent(candidate -> {
+                            LongTermMemoryRecord pending = saveCandidatePending(candidate.withSource(session == null ? null : session.id(), userMessageId, "chat_explicit"));
+                            if ("PENDING_VECTOR".equals(pending.status())) {
+                                submitAsync("explicit-vectorize", () -> vectorizePending(pending));
+                            }
+                        });
+            } catch (Exception exception) {
+                log.warn("Explicit long-term memory extraction failed: {}", summarizeException(exception));
+            }
             return;
         }
-        CompletableFuture.runAsync(() -> extractor.extract(userContent, assistantAnswer, session == null ? "" : session.summary(), false)
-                .filter(MemoryCandidate::shouldSave)
-                .ifPresent(candidate -> saveCandidate(candidate.withSource(session == null ? null : session.id(), userMessageId, "chat_async"))));
+        submitAsync("auto-extract", () -> {
+            try {
+                extractor.extract(userContent, assistantAnswer, session == null ? "" : session.summary(), false)
+                        .filter(MemoryCandidate::shouldSave)
+                        .ifPresent(candidate -> saveCandidate(candidate.withSource(session == null ? null : session.id(), userMessageId, "chat_async")));
+            } catch (Exception exception) {
+                log.warn("Async long-term memory extraction failed: {}", summarizeException(exception));
+            }
+        });
     }
 
     @Scheduled(fixedDelayString = "${agent.memory.vector-retry-interval-ms:60000}")
@@ -221,12 +260,21 @@ public class LongTermMemoryService {
                 String vectorId = vectorStore.upsert(memory, vector);
                 repository.markActive(memory.id(), vectorId, properties.collectionName());
                 repository.log(memory.id(), "VECTOR_RETRY_SUCCESS", "system", "{}", "{}");
-            } catch (Exception ignored) {
+            } catch (Exception exception) {
+                log.warn("Retry pending memory vector failed, memoryId={}, error={}", memory.id(), summarizeException(exception));
             }
         });
     }
 
     private LongTermMemoryRecord saveCandidate(MemoryCandidate candidate) {
+        LongTermMemoryRecord pending = saveCandidatePending(candidate);
+        if (!"PENDING_VECTOR".equals(pending.status())) {
+            return pending;
+        }
+        return vectorizePending(pending);
+    }
+
+    private LongTermMemoryRecord saveCandidatePending(MemoryCandidate candidate) {
         if (!settings().enableWrite() || !candidate.shouldSave() || isSensitive(candidate.content())) {
             throw new IllegalArgumentException("该内容不适合保存为长期记忆");
         }
@@ -241,17 +289,39 @@ public class LongTermMemoryService {
         }
         LongTermMemoryRecord pending = repository.insert(candidate, properties.defaultUserId(), properties.defaultScopeType(), properties.defaultScopeId());
         repository.log(pending.id(), "CREATE_PENDING", candidate.sourceType(), "{}", candidate.metadata());
+        redisCache.incrementVersion(properties.defaultUserId());
+        return pending;
+    }
+
+    private LongTermMemoryRecord vectorizePending(LongTermMemoryRecord pending) {
         try {
-            MemoryVector vector = embeddingModel.embed(candidate.content());
+            MemoryVector vector = embeddingModel.embed(pending.content());
             String vectorId = vectorStore.upsert(pending, vector);
             repository.markActive(pending.id(), vectorId, properties.collectionName());
             repository.log(pending.id(), "VECTOR_UPSERT", "system", "{}", "{}");
             redisCache.incrementVersion(properties.defaultUserId());
             return repository.findById(properties.defaultUserId(), pending.id()).orElse(pending);
         } catch (Exception exception) {
-            repository.log(pending.id(), "VECTOR_PENDING", "system", exception.getMessage(), "{}");
+            repository.log(pending.id(), "VECTOR_PENDING", "system", summarizeException(exception), "{}");
             redisCache.incrementVersion(properties.defaultUserId());
+            log.warn("Long-term memory vectorization pending, memoryId={}, error={}", pending.id(), summarizeException(exception));
             return pending;
+        }
+    }
+
+    private void submitAsync(String taskName, Runnable task) {
+        try {
+            memoryExecutor.execute(() -> {
+                try {
+                    task.run();
+                } catch (Exception exception) {
+                    log.warn("Long-term memory async task failed, task={}, error={}", taskName, summarizeException(exception));
+                }
+            });
+        } catch (RejectedExecutionException exception) {
+            log.warn("Long-term memory async task rejected, task={}, error={}", taskName, summarizeException(exception));
+        } catch (Exception exception) {
+            log.warn("Long-term memory async task submit failed, task={}, error={}", taskName, summarizeException(exception));
         }
     }
 
@@ -294,19 +364,27 @@ public class LongTermMemoryService {
         return text == null ? 0 : Math.max(1, text.length() / 2);
     }
 
+    private String summarizeException(Exception exception) {
+        if (exception == null) {
+            return "";
+        }
+        String message = exception.getMessage();
+        if (message == null || message.isBlank()) {
+            message = exception.getClass().getSimpleName();
+        }
+        return message.length() <= 200 ? message : message.substring(0, 200);
+    }
+
     private final class MemoryExtractor {
         private final ObjectMapper objectMapper = new ObjectMapper();
-        private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
+        private final HttpClient httpClient;
         private final LongTermMemoryProperties properties;
-        private final String deepSeekApiKey = System.getenv().getOrDefault("DEEPSEEK_API_KEY", "").trim();
-        private final String deepSeekBaseUrl = System.getenv().getOrDefault("DEEPSEEK_BASE_URL", "https://api.deepseek.com").trim();
-        private final String deepSeekModel = System.getenv().getOrDefault("DEEPSEEK_MODEL", "deepseek-chat").trim();
-        private final String qwenApiKey = System.getenv().getOrDefault("QWEN_API_KEY", "").trim();
-        private final String qwenBaseUrl = System.getenv().getOrDefault("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1").trim();
-        private final String qwenModel = System.getenv().getOrDefault("QWEN_MODEL", "qwen3.6-plus").trim();
 
         MemoryExtractor(LongTermMemoryProperties properties) {
             this.properties = properties;
+            this.httpClient = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(Math.max(1, properties.extractor().connectTimeoutSeconds())))
+                    .build();
         }
 
         Optional<MemoryCandidate> extract(String userMessage, String assistantMessage, String summary, boolean explicit) {
@@ -319,15 +397,22 @@ public class LongTermMemoryService {
             if (isSensitive(userMessage)) {
                 return Optional.empty();
             }
-            Optional<MemoryCandidate> llm = callExtractor(userMessage, assistantMessage, summary, deepSeekBaseUrl, deepSeekApiKey, deepSeekModel)
-                    .or(() -> callExtractor(userMessage, assistantMessage, summary, qwenBaseUrl, qwenApiKey, qwenModel));
+            if (!properties.extractor().enabled()) {
+                return heuristic(userMessage, explicit);
+            }
+            Optional<MemoryCandidate> llm = callProvider(provider(properties.extractor().primaryProvider()), userMessage, assistantMessage, summary)
+                    .or(() -> callProvider(provider(properties.extractor().fallbackProvider()), userMessage, assistantMessage, summary));
             return llm.or(() -> heuristic(userMessage, explicit));
         }
 
-        private Optional<MemoryCandidate> callExtractor(String userMessage, String assistantMessage, String summary, String baseUrl, String apiKey, String model) {
-            if (apiKey == null || apiKey.isBlank()) {
+        private Optional<MemoryCandidate> callProvider(ProviderConfig provider, String userMessage, String assistantMessage, String summary) {
+            if (provider == null || provider.apiKey() == null || provider.apiKey().isBlank()) {
                 return Optional.empty();
             }
+            return callExtractor(provider.name(), userMessage, assistantMessage, summary, provider.baseUrl(), provider.apiKey(), provider.model());
+        }
+
+        private Optional<MemoryCandidate> callExtractor(String provider, String userMessage, String assistantMessage, String summary, String baseUrl, String apiKey, String model) {
             String prompt = """
                     你是长期记忆抽取器。判断下面对话是否存在值得长期保存的信息。
                     值得保存：用户长期偏好、项目长期背景、技术方案、长期约束、后续需要持续参考的信息、用户明确要求记住的信息。
@@ -356,13 +441,14 @@ public class LongTermMemoryService {
             try {
                 HttpRequest request = HttpRequest.newBuilder()
                         .uri(URI.create(normalizeBaseUrl(baseUrl) + "/chat/completions"))
-                        .timeout(Duration.ofSeconds(60))
+                        .timeout(Duration.ofSeconds(Math.max(1, properties.extractor().readTimeoutSeconds())))
                         .header("Content-Type", "application/json")
                         .header("Authorization", "Bearer " + apiKey)
                         .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                         .build();
                 HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                    log.warn("Memory extractor provider failed, provider={}, status={}", provider, response.statusCode());
                     return Optional.empty();
                 }
                 Map<String, Object> payload = objectMapper.readValue(response.body(), new TypeReference<>() {});
@@ -375,7 +461,8 @@ public class LongTermMemoryService {
                     return Optional.empty();
                 }
                 return parseCandidate(content);
-            } catch (Exception ignored) {
+            } catch (Exception exception) {
+                log.warn("Memory extractor provider failed, provider={}, error={}", provider, summarizeException(exception));
                 return Optional.empty();
             }
         }
@@ -394,7 +481,8 @@ public class LongTermMemoryService {
                 double importance = number(row.get("importanceScore"), 0.80);
                 double confidence = number(row.get("confidenceScore"), 0.80);
                 return Optional.of(new MemoryCandidate(true, memoryType, content, summary, importance, confidence, null, null, null, "chat_extract", "{}"));
-            } catch (Exception ignored) {
+            } catch (Exception exception) {
+                log.warn("Memory extractor parse failed: {}", summarizeException(exception));
                 return Optional.empty();
             }
         }
@@ -442,7 +530,24 @@ public class LongTermMemoryService {
         }
 
         private String normalizeBaseUrl(String value) {
-            return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
+            String baseUrl = value == null || value.isBlank() ? "" : value.trim();
+            return baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         }
+
+        private ProviderConfig provider(String name) {
+            String normalized = name == null ? "" : name.trim().toLowerCase(Locale.ROOT);
+            return switch (normalized) {
+                case "deepseek" -> providerConfig("deepseek", properties.extractor().deepseek());
+                case "qwen" -> providerConfig("qwen", properties.extractor().qwen());
+                default -> null;
+            };
+        }
+
+        private ProviderConfig providerConfig(String name, LongTermMemoryProperties.Provider provider) {
+            return new ProviderConfig(name, provider.baseUrl(), provider.apiKey(), provider.model());
+        }
+    }
+
+    private record ProviderConfig(String name, String baseUrl, String apiKey, String model) {
     }
 }

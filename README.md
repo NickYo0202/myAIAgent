@@ -1,13 +1,13 @@
 # 企业级 AI Agent 平台
 
-基于 PRD 创建的本地工程骨架，覆盖 AI 对话、RAG、Agent、文生图、多模型管理、认证与网关模块。工作流功能当前不做，相关后端模块已移除。
+本项目是一个本地可一键启动的企业级 AI Agent 平台原型，覆盖 AI 对话、知识库 RAG、长期记忆、Agent 工具调用、文生图、多模型调用、认证与网关模块。当前重点能力是基于 MySQL + Milvus + BGE + 本地 BM25 的持久化 RAG，以及 MySQL + Milvus 的长期记忆 MVP。工作流功能当前不做，相关后端模块已移除。
 
 ## 目录
 
 - `gateway-service`: API 网关健康检查入口
 - `auth-service`: 登录与用户信息演示接口
 - `chat-service`: 会话管理、上下文拼接、SSE 流式聊天
-- `rag-service`: 文档切片与知识库问答演示
+- `rag-service`: 文档导入、切片、RRF 混合召回、BGE rerank 精排与知识库问答
 - `agent-service`: Java 到 Python Agent 的代理服务
 - `image-service`: 文生图任务队列入口
 - `model-service`: 模型列表与场景路由
@@ -50,7 +50,7 @@ cd docker
 docker compose up --build
 ```
 
-默认命令会启动完整平台应用、Python Agent、MySQL、Redis、MinIO、Milvus、轻量 BGE embedding 服务、Nginx。聊天服务优先调用 DeepSeek，DeepSeek 请求失败时自动降级到 Qwen。启动前请配置模型 Key：
+默认命令会启动完整平台应用、Python Agent、MySQL、Redis、MinIO、Milvus、同时承载 embedding 与 rerank 的 BGE 服务、Nginx。聊天服务优先调用 DeepSeek，DeepSeek 请求失败时自动降级到 Qwen。启动前请配置模型 Key：
 
 ```bash
 export DEEPSEEK_API_KEY=你的_deepseek_key

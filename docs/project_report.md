@@ -1,7 +1,7 @@
 # AI Agent 项目阶段汇报
 
-更新时间：2026-05-16  
-当前分支：`feature/mybatis-mysql-access`
+更新时间：2026-05-30  
+当前分支：`main`
 
 ## 0. 当前开发约定
 
@@ -10,17 +10,41 @@
 - Spring Boot 项目连接 MySQL 时，业务持久层优先使用 MyBatis Mapper，不再新增原生 JDBC / `JdbcTemplate` 持久层代码。
 - 数据库连接参数仍通过 Spring Boot 的 `spring.datasource.*` 配置管理，不把连接串、密码、API Key 等敏感信息写入代码。
 
+## 0.1 迭代升级日志
+
+### 2026-05-30：RAG RRF + BGE rerank 升级
+
+- 保留 Milvus dense 召回和本地 BM25 召回，不切换为 Milvus BM25 Function。
+- 新增 RRF 融合，默认 `RAG_RRF_K=60`，按 dense rank 与 BM25 rank 合并同一个 chunk。
+- RRF 阶段不复用旧 `RAG_MIN_SCORE=0.65` 过滤，避免 RRF 分数过小导致候选被清空。
+- 保留 `vectorScore`、`keywordScore` 字段；`rerankScore` 在第一阶段表示 RRF 分数，在精排成功后表示 reranker 分数。
+- 改造现有 `bge-service`，同一个 Compose service 内同时运行 embedding 和 rerank 进程：embedding 使用 `BAAI/bge-small-zh-v1.5`，rerank 使用 `BAAI/bge-reranker-base`。
+- 新增 RAG reranker client，默认请求 `http://bge-service:81/v1/rerank`，成功时按 reranker score 返回，失败、超时或关闭时 fail-open 回退 RRF。
+- retrieve result cache key 增加 fusion mode、`RAG_RRF_K`、reranker enabled 和 reranker model，避免旧 weighted 排序缓存与新 RRF/rerank 缓存混用。
+- 恢复前端使用的 RAG API 路由，包括文档列表、上传、删除、retrieve、rerank、compress、query 和评测接口。
+- 调整 Nginx 通过 Docker 内置 DNS 动态解析上游服务名，避免服务重建后继续代理到旧容器 IP。
+
+### 2026-05-16：长期记忆 MVP 与 MyBatis 持久化
+
+- 长期记忆使用 MySQL 主存储、Milvus 向量检索和 BGE embedding。
+- 支持长期记忆列表、保存、搜索、删除、清空和基础设置。
+- 对话前召回相关长期记忆，对话后异步抽取可沉淀记忆。
+- RAG 文档和 chunk 元数据迁移到 MySQL，通过 MyBatis Mapper 访问。
+- 服务重启后从 MySQL 恢复知识库元数据，并重建本地 BM25 索引。
+
 ## 1. 项目定位
 
-本项目是一个本地可一键启动的 AI Agent 平台原型，目标是验证企业级 AI 助手的核心能力，包括：
+本项目是一个本地可一键启动的企业级 AI Agent 平台原型，目标是验证企业知识库问答、跨会话个性化记忆和多模型应用编排的核心链路，包括：
 
 - 多轮对话
-- 知识库 RAG 问答
-- 长期记忆
+- 知识库 RAG 问答，包含 Milvus dense、本地 BM25、RRF 融合和 BGE rerank 精排
+- 长期记忆，包含 MySQL 主存储、Milvus 语义检索和基础管理 UI
 - 文生图
 - Agent 工具调用原型
 - 多模型调用与失败降级
 - 本地 Docker Compose 完整部署
+
+当前 RAG 和长期记忆数据都依赖 Docker volume 持久化；只要不手动删除 MySQL/Milvus/Redis 等 volume，重启容器后已导入知识库和长期记忆仍可恢复。
 
 当前阶段已经明确不做工作流功能，后端 `workflow-service`、Nginx 路由、Docker 服务和数据库 schema 中的 workflow 表已移除，避免产品范围不清晰。
 
@@ -49,7 +73,7 @@
 - Redis
 - MinIO
 - Milvus
-- BGE embedding 服务
+- BGE embedding/rerank 服务
 - Nginx
 
 ### 2.2 对话能力
@@ -90,7 +114,8 @@ RAG 是当前项目完成度最高、最核心的部分。
 - Milvus 向量存储和向量检索。
 - 本地 BM25 关键词检索。
 - Dense 向量检索 + BM25 混合召回。
-- 基础 rerank 排序。
+- RRF 融合 dense rank 和 BM25 rank，避免两路分数尺度不一致。
+- BGE reranker 精排 RRF topN 候选；失败、超时或关闭时 fail-open 回退 RRF。
 - MySQL 持久化文档和 chunk 元数据。
 - 删除文档时同步删除 MySQL 记录、Milvus 向量和本地索引。
 - 服务重启后从 MySQL 恢复文档和 chunk，并重建本地 BM25 索引。
@@ -104,8 +129,11 @@ RAG 是当前项目完成度最高、最核心的部分。
 | MySQL | 保存文档、chunk、评测数据等结构化数据 |
 | Milvus | 保存 embedding 向量 |
 | BGE small zh | 生成中文 embedding |
+| BGE reranker base | 对 query-document 候选做精排 |
 | 本地 BM25 | 关键词召回兜底 |
 | DeepSeek/Qwen | 可选用于 LLM 模式回答 |
+
+说明：embedding 模型和 reranker 模型不是同一个模型。Docker Compose 中仍只有一个 `bge-service`，容器内部同时启动 embedding 进程和 rerank 进程，分别服务于 `http://bge-service/v1` 与 `http://bge-service:81/v1/rerank`，并复用 `bge-data` volume 缓存模型。
 
 ### 2.5 简历类知识库确定性回答
 
@@ -226,15 +254,16 @@ RAG 是当前项目完成度最高、最核心的部分。
 - 文档解析任务队列。
 - 后台任务状态查询。
 
-### 3.5 BGE reranker
+### 3.5 RAG reranker 可观测与治理
 
-当前 rerank 仍是本地简单排序，没有独立接入 BGE reranker。
+当前已经接入 BGE reranker，并且没有新增独立 reranker 服务，而是在同一个 `bge-service` 容器内同时承载 embedding 与 rerank 两个进程。
 
-后续可增加：
+后续可增强：
 
-- `bge-reranker` 服务。
-- 对召回 topN chunk 进行二次排序。
-- 提升复杂问题的答案相关性。
+- reranker 调用耗时、成功率、失败原因统计。
+- reranker 超时、失败、回退 RRF 的可观测日志。
+- reranker 请求限流和熔断配置。
+- RRF 与 reranker 对照评测看板。
 
 ### 3.6 Milvus BM25 Function
 
@@ -288,7 +317,8 @@ RAG 是当前项目完成度最高、最核心的部分。
 | --- | --- | --- |
 | AI 对话 | 已完成 MVP | 支持普通对话、RAG 优先回答、消息时间 |
 | 知识库导入 | 已完成核心能力 | 支持文件上传、解析、切片、持久化 |
-| 知识库检索 | 已完成核心能力 | Milvus dense + 本地 BM25 混合检索 |
+| 知识库检索 | 已完成核心能力 | Milvus dense + 本地 BM25 + RRF 融合 |
+| 知识库精排 | 已完成核心能力 | 同一 `bge-service` 内提供 BGE reranker，失败回退 RRF |
 | 知识库回答 | 已完成核心能力 | 支持来源、拒答、事实题确定性回答 |
 | 文档删除 | 已完成 | 同步删除 MySQL、Milvus、本地索引 |
 | 知识库持久化 | 已完成 | MySQL + Milvus volume |
@@ -316,11 +346,12 @@ RAG 是当前项目完成度最高、最核心的部分。
 4. BGE 生成 query embedding。
 5. Milvus 做向量召回。
 6. BM25 做关键词召回。
-7. 融合召回结果并排序。
-8. 对结构化事实题走确定性回答。
-9. 普通知识库问题根据检索 chunk 生成回答。
-10. grounding check 判断是否有依据。
-11. 有依据返回答案和来源，无依据拒答。
+7. 使用 RRF 按 rank 融合召回结果，保留 `vectorScore`、`keywordScore` 和第一阶段 `rerankScore`。
+8. 取 RRF topN 候选调用 BGE reranker 精排，失败时回退 RRF 排序。
+9. 对结构化事实题走确定性回答。
+10. 普通知识库问题根据检索 chunk 生成回答。
+11. grounding check 判断是否有依据。
+12. 有依据返回答案和来源，无依据拒答。
 
 ### 5.2 为什么要 MySQL + Milvus
 
@@ -351,22 +382,14 @@ RAG 知识库解决的是“用户上传资料里的知识”。
 
 最近一次验证结果：
 
-- `docker compose -f docker/docker-compose.yml config --services` 已确认服务列表中没有 `workflow-service`。
-- workflow 后端文件已删除。
-- workflow API 路由和 Docker 服务已删除。
-- 使用 Docker Maven 干净仓库执行：
+- `docker compose -f docker/docker-compose.yml config` 已通过。
+- `docker run --rm -v /Users/nickyo/Documents/AI_agent/.worktrees/rag-rrf-bge-rerank:/workspace -v /Users/nickyo/.m2:/root/.m2 -w /workspace maven:3.9.9-eclipse-temurin-17 mvn -s docker/maven-settings-aliyun.xml -pl rag-service -am test` 已通过，覆盖 RRF 融合、单路召回保留、reranker 成功重排、reranker 失败回退和 retrieve cache key。
+- `docker run --rm -v /Users/nickyo/Documents/AI_agent/.worktrees/rag-rrf-bge-rerank:/workspace -v /Users/nickyo/.m2:/root/.m2 -w /workspace maven:3.9.9-eclipse-temurin-17 mvn -s docker/maven-settings-aliyun.xml -pl rag-service -am -Dmaven.test.skip=true package` 已通过。
+- `docker compose -f docker/docker-compose.yml build rag-service` 和 `docker compose -f docker/docker-compose.yml up -d --no-deps rag-service` 已通过。
+- 通过 `http://127.0.0.1:8080/api/rag/documents` 验证知识库列表恢复，返回 1 个文档、11 个切片。
+- 通过 `http://127.0.0.1:8080/api/memory/list` 验证长期记忆列表恢复，返回 1 条 ACTIVE 记忆。
 
-```bash
-mvn -Dmaven.repo.local=/tmp/m2 -pl chat-service -am -Dmaven.test.skip=true package
-```
-
-结果：`BUILD SUCCESS`。
-
-说明：
-
-- 本地宿主机 Maven 版本较旧，不适合直接构建当前 Java 17 / Spring Boot 3 项目。
-- 使用 Docker Maven 验证可以避免宿主机 Maven/JDK 版本不一致。
-- 测试按当前项目约定跳过，验证重点是编译和打包。
+说明：一次 `docker compose up -d --build rag-service nginx` 触发了多个依赖服务并行构建，Maven build cache 的本地 metadata 出现并发写入问题；改为单独 `docker compose build rag-service` 后成功。
 
 ## 7. 当前风险和限制
 
@@ -374,7 +397,7 @@ mvn -Dmaven.repo.local=/tmp/m2 -pl chat-service -am -Dmaven.test.skip=true packa
 | --- | --- | --- |
 | 当前仍是本地原型 | 不适合直接生产部署 | 补权限、监控、日志、CI/CD |
 | SSE 是模拟流式 | 用户体验不如真实流式 | 接入模型原生 stream |
-| RAG rerank 较简单 | 复杂问题排序可能不稳定 | 接入 BGE reranker |
+| RAG reranker 可观测不足 | 出现精排失败时排查成本较高 | 补调用日志、指标、熔断和评测对照 |
 | 多用户隔离不足 | 多用户使用会有数据混杂风险 | 增加用户体系和权限模型 |
 | 长期记忆 MVP 较粗 | 记忆冲突、过期、合并能力不足 | 增加记忆生命周期管理 |
 | 文档导入同步处理 | 大文件体验差 | 改为异步任务 |
@@ -387,7 +410,7 @@ mvn -Dmaven.repo.local=/tmp/m2 -pl chat-service -am -Dmaven.test.skip=true packa
 
 - 搭建了完整的多服务工程结构。
 - 完成了本地一键启动依赖。
-- 把 RAG 从简单 demo 升级为 MySQL + Milvus + BGE + BM25 的持久化混合检索系统。
+- 把 RAG 从简单 demo 升级为 MySQL + Milvus + BGE embedding + 本地 BM25 + RRF + BGE reranker 的持久化混合检索系统。
 - 解决了知识库重启丢失、删除后仍能检索到旧内容、回答同质化等关键问题。
 - 增加了长期记忆 MVP，让对话可以跨会话召回用户偏好和上下文。
 - 明确收缩产品范围，移除了当前不做的 workflow 后端能力。
@@ -397,6 +420,6 @@ mvn -Dmaven.repo.local=/tmp/m2 -pl chat-service -am -Dmaven.test.skip=true packa
 1. 补真实 SSE 流式输出。
 2. 补用户体系和数据隔离。
 3. 补异步文档导入。
-4. 接入 BGE reranker。
-5. 做 RAG 自动评测看板。
+4. 做 RAG 自动评测看板。
+5. 对 RRF/reranker 链路做可观测、限流和熔断。
 6. 对模型网关做日志、监控、重试、计费能力。

@@ -14,6 +14,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.bind.annotation.*;
 
@@ -32,6 +33,7 @@ public class ChatMemoryStore {
     private final Path sessionsPath;
     private final Path memoriesPath;
 
+    @Autowired
     public ChatMemoryStore(ChatSessionMapper mapper) {
         this(mapper, Path.of(System.getenv().getOrDefault("CHAT_MEMORY_PATH", "/data/chat")));
     }

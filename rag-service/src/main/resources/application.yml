@@ -2,6 +2,9 @@ server:
   port: 8083
 
 spring:
+  autoconfigure:
+    exclude:
+      - org.redisson.spring.starter.RedissonAutoConfigurationV2
   data:
     redis:
       host: ${SPRING_DATA_REDIS_HOST:redis}

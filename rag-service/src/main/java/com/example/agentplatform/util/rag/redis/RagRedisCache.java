@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Component;
 
 import org.springframework.web.bind.annotation.*;
 
@@ -30,6 +31,7 @@ import java.time.Duration;
 
 import java.util.*;
 
+@Component
 public class RagRedisCache {
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;

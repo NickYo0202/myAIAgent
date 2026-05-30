@@ -12,11 +12,7 @@ import com.example.agentplatform.util.chat.vector.*;
 
 import org.redisson.api.RLock;
 
-import org.springframework.stereotype.Component;
-
 import java.util.Optional;
-
-@Component
 
 public record ChatLockAttempt(Optional<RLock> lock, boolean conflict) {
     static ChatLockAttempt locked(RLock lock) {

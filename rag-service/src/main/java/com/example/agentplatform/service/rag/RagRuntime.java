@@ -9,6 +9,7 @@ import com.example.agentplatform.util.rag.chunk.*;
 import com.example.agentplatform.util.rag.embedding.*;
 import com.example.agentplatform.util.rag.parser.*;
 import com.example.agentplatform.util.rag.redis.*;
+import com.example.agentplatform.util.rag.rerank.BgeRerankerClient;
 import com.example.agentplatform.util.rag.vector.*;
 
 import org.springframework.web.bind.annotation.*;
@@ -34,6 +35,14 @@ public class RagRuntime {
         VectorStore vectorStore = "milvus".equalsIgnoreCase(envOrDefault("RAG_VECTOR_STORE", "local"))
                 ? new FallbackVectorStore(new MilvusVectorStore(embeddingModel.dimensions()), fallbackStore)
                 : fallbackStore;
+        boolean rerankerEnabled = booleanEnvOrDefault("RAG_RERANK_ENABLED", true);
+        String rerankerModel = envOrDefault("RAG_RERANK_MODEL", "bge-reranker-base");
+        RagReranker reranker = rerankerEnabled
+                ? new BgeRerankerClient(
+                envOrDefault("RAG_RERANK_BASE_URL", "http://bge-service:81/v1"),
+                rerankerModel,
+                intEnvOrDefault("RAG_RERANK_TIMEOUT_SECONDS", 30))
+                : new NoopRagReranker();
         return new RagRuntime(new KnowledgeBase(
                 new Chunker(),
                 embeddingModel,
@@ -46,7 +55,12 @@ public class RagRuntime {
                 doubleEnvOrDefault("RAG_HYBRID_DENSE_WEIGHT", 0.65),
                 doubleEnvOrDefault("RAG_HYBRID_BM25_WEIGHT", 0.35),
                 doubleEnvOrDefault("RAG_MIN_SCORE", 0.65),
-                redisCache
+                redisCache,
+                intEnvOrDefault("RAG_RRF_K", 60),
+                rerankerEnabled,
+                rerankerModel,
+                intEnvOrDefault("RAG_RERANK_CANDIDATE_TOP_N", 40),
+                reranker
         ), answerMode);
     }
 
@@ -85,5 +99,13 @@ public class RagRuntime {
         } catch (NumberFormatException exception) {
             return fallback;
         }
+    }
+
+    private static boolean booleanEnvOrDefault(String name, boolean fallback) {
+        String value = Optional.ofNullable(System.getenv(name)).orElse("").trim();
+        if (value.isBlank()) {
+            return fallback;
+        }
+        return "true".equalsIgnoreCase(value) || "1".equals(value) || "yes".equalsIgnoreCase(value);
     }
 }

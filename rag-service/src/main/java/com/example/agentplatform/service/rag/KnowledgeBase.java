@@ -32,8 +32,17 @@ public class KnowledgeBase {
     private final double bm25Weight;
     private final double minScore;
     private final RagRedisCache redisCache;
+    private final int rrfK;
+    private final boolean rerankerEnabled;
+    private final String rerankerModel;
+    private final int rerankerCandidateTopN;
+    private final RagReranker reranker;
 
     public KnowledgeBase(Chunker chunker, EmbeddingModel embeddingModel, VectorStore vectorStore, DocumentCatalog documentCatalog, ChunkCatalog chunkCatalog, EvalCatalog evalCatalog, int chunkSize, int chunkOverlap, double denseWeight, double bm25Weight, double minScore, RagRedisCache redisCache) {
+        this(chunker, embeddingModel, vectorStore, documentCatalog, chunkCatalog, evalCatalog, chunkSize, chunkOverlap, denseWeight, bm25Weight, minScore, redisCache, 60, false, "", 40, new NoopRagReranker());
+    }
+
+    public KnowledgeBase(Chunker chunker, EmbeddingModel embeddingModel, VectorStore vectorStore, DocumentCatalog documentCatalog, ChunkCatalog chunkCatalog, EvalCatalog evalCatalog, int chunkSize, int chunkOverlap, double denseWeight, double bm25Weight, double minScore, RagRedisCache redisCache, int rrfK, boolean rerankerEnabled, String rerankerModel, int rerankerCandidateTopN, RagReranker reranker) {
         this.chunker = chunker;
         this.embeddingModel = embeddingModel;
         this.vectorStore = vectorStore;
@@ -46,6 +55,11 @@ public class KnowledgeBase {
         this.bm25Weight = bm25Weight;
         this.minScore = minScore;
         this.redisCache = redisCache;
+        this.rrfK = Math.max(1, rrfK);
+        this.rerankerEnabled = rerankerEnabled;
+        this.rerankerModel = rerankerModel == null ? "" : rerankerModel.trim();
+        this.rerankerCandidateTopN = Math.max(1, rerankerCandidateTopN);
+        this.reranker = reranker == null ? new NoopRagReranker() : reranker;
         restoreDocuments();
         restoreChunks();
         bm25Index.rebuild(chunks.values());
@@ -95,27 +109,16 @@ public class KnowledgeBase {
             return List.of();
         }
         String kbId = firstNotBlank(request.kbId(), "default");
-        Optional<List<ChunkHit>> cached = redisCache.getRetrieve(kbId, query, vectorTopN, keywordTopN, finalTopK);
+        RagRetrieveCacheConfig cacheConfig = RagRetrieveCacheConfig.rrf(rrfK, rerankerEnabled, rerankerModel);
+        Optional<List<ChunkHit>> cached = redisCache.getRetrieve(kbId, query, vectorTopN, keywordTopN, finalTopK, cacheConfig);
         if (cached.isPresent()) {
             return cached.get();
         }
-        // 混合检索把 dense 向量召回和 BM25 关键词召回合并，再按配置权重融合，兼顾语义相似和精确字段命中。
-        Map<String, MutableChunkHit> merged = new LinkedHashMap<>();
-        for (KnowledgeChunk chunk : search(query, vectorTopN)) {
-            MutableChunkHit hit = merged.computeIfAbsent(chunk.id(), id -> MutableChunkHit.from(chunk));
-            hit.vectorScore = Math.max(hit.vectorScore, normalizeScore(chunk.score()));
-        }
-        for (ChunkHit bm25Hit : bm25Search(query, keywordTopN)) {
-            MutableChunkHit hit = merged.computeIfAbsent(bm25Hit.chunkId(), id -> MutableChunkHit.from(bm25Hit.toKnowledgeChunk()));
-            hit.keywordScore = Math.max(hit.keywordScore, bm25Hit.keywordScore());
-        }
-        List<ChunkHit> hits = merged.values().stream()
-                .map(hit -> hit.toHit(query, denseWeight, bm25Weight))
-                .filter(hit -> hit.rerankScore() >= minScore)
-                .sorted(Comparator.comparingDouble(ChunkHit::rerankScore).reversed())
+        List<ChunkHit> rrfHits = new RrfFusion(rrfK).fuse(search(query, vectorTopN), bm25Search(query, keywordTopN));
+        List<ChunkHit> hits = new RagRerankSupport().rerankOrFallback(query, rrfHits, rerankerEnabled, rerankerCandidateTopN, reranker).stream()
                 .limit(finalTopK)
                 .toList();
-        redisCache.putRetrieve(kbId, query, vectorTopN, keywordTopN, finalTopK, hits);
+        redisCache.putRetrieve(kbId, query, vectorTopN, keywordTopN, finalTopK, hits, cacheConfig);
         return hits;
     }
 
@@ -237,13 +240,6 @@ public class KnowledgeBase {
                 .filter(chunk -> activeDocumentIds.contains(chunk.documentId()))
                 .map(chunk -> new ChunkHit(chunk.id(), chunk.documentId(), chunk.kbId(), chunk.content(), chunk.source(), chunk.section(), chunk.page(), chunk.chunkIndex(), 0, chunk.score(), chunk.score()))
                 .toList();
-    }
-
-    private double normalizeScore(double score) {
-        if (Double.isNaN(score) || Double.isInfinite(score)) {
-            return 0;
-        }
-        return Math.max(0, Math.min(1, score));
     }
 
     private String expandQuery(String query) {

@@ -66,11 +66,15 @@ public class RagRedisCache {
     }
 
     public Optional<List<ChunkHit>> getRetrieve(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK) {
+        return getRetrieve(kbId, query, vectorTopN, keywordTopN, finalTopK, RagRetrieveCacheConfig.legacyWeighted());
+    }
+
+    public Optional<List<ChunkHit>> getRetrieve(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK, RagRetrieveCacheConfig config) {
         if (!enabled()) {
             return Optional.empty();
         }
         try {
-            String value = redisTemplate.opsForValue().get(retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK));
+            String value = redisTemplate.opsForValue().get(retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK, config));
             if (value == null || value.isBlank()) {
                 return Optional.empty();
             }
@@ -82,10 +86,14 @@ public class RagRedisCache {
     }
 
     public void putRetrieve(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK, List<ChunkHit> hits) {
+        putRetrieve(kbId, query, vectorTopN, keywordTopN, finalTopK, hits, RagRetrieveCacheConfig.legacyWeighted());
+    }
+
+    public void putRetrieve(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK, List<ChunkHit> hits, RagRetrieveCacheConfig config) {
         if (!enabled()) {
             return;
         }
-        putJson(retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK), hits == null ? List.of() : hits, properties.getRag().getResultCacheTtlSeconds());
+        putJson(retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK, config), hits == null ? List.of() : hits, properties.getRag().getResultCacheTtlSeconds());
     }
 
     public void incrementKbVersion(String kbId) {
@@ -105,8 +113,22 @@ public class RagRedisCache {
     }
 
     private String retrieveKey(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK) {
+        return retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK, RagRetrieveCacheConfig.legacyWeighted());
+    }
+
+    private String retrieveKey(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK, RagRetrieveCacheConfig config) {
         long version = kbVersion(kbId);
-        String hash = keys.hash(String.join("|", query == null ? "" : query, String.valueOf(vectorTopN), String.valueOf(keywordTopN), String.valueOf(finalTopK), envOrDefault("RAG_EMBEDDING_MODEL", envOrDefault("BGE_MODEL", "local"))));
+        RagRetrieveCacheConfig effective = config == null ? RagRetrieveCacheConfig.legacyWeighted() : config;
+        String hash = keys.hash(String.join("|",
+                query == null ? "" : query,
+                String.valueOf(vectorTopN),
+                String.valueOf(keywordTopN),
+                String.valueOf(finalTopK),
+                envOrDefault("RAG_EMBEDDING_MODEL", envOrDefault("BGE_MODEL", "local")),
+                effective.fusionMode(),
+                String.valueOf(effective.rrfK()),
+                String.valueOf(effective.rerankerEnabled()),
+                effective.rerankerModel()));
         return keys.ragResult(kbId, version, hash);
     }
 

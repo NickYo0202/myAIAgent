@@ -55,16 +55,16 @@ services:
       - minio
 
   bge-service:
-    image: ghcr.io/huggingface/text-embeddings-inference:cpu-arm64-latest
-    command:
-      - --model-id
-      - BAAI/bge-small-zh-v1.5
-      - --served-model-name
-      - bge-small-zh-v1.5
-      - --port
-      - "80"
+    build:
+      context: ./bge-service
+    environment:
+      BGE_EMBEDDING_MODEL: ${BGE_EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+      BGE_EMBEDDING_SERVED_MODEL_NAME: ${BGE_EMBEDDING_SERVED_MODEL_NAME:-bge-small-zh-v1.5}
+      BGE_RERANK_MODEL: ${BGE_RERANK_MODEL:-BAAI/bge-reranker-base}
+      BGE_RERANK_SERVED_MODEL_NAME: ${BGE_RERANK_SERVED_MODEL_NAME:-bge-reranker-base}
     ports:
       - "9997:80"
+      - "9998:81"
     volumes:
       - bge-data:/data
 
@@ -179,6 +179,12 @@ services:
       RAG_HYBRID_DENSE_WEIGHT: ${RAG_HYBRID_DENSE_WEIGHT:-0.65}
       RAG_HYBRID_BM25_WEIGHT: ${RAG_HYBRID_BM25_WEIGHT:-0.35}
       RAG_MIN_SCORE: ${RAG_MIN_SCORE:-0.65}
+      RAG_RRF_K: ${RAG_RRF_K:-60}
+      RAG_RERANK_ENABLED: ${RAG_RERANK_ENABLED:-true}
+      RAG_RERANK_BASE_URL: ${RAG_RERANK_BASE_URL:-http://bge-service:81/v1}
+      RAG_RERANK_MODEL: ${RAG_RERANK_MODEL:-bge-reranker-base}
+      RAG_RERANK_TIMEOUT_SECONDS: ${RAG_RERANK_TIMEOUT_SECONDS:-30}
+      RAG_RERANK_CANDIDATE_TOP_N: ${RAG_RERANK_CANDIDATE_TOP_N:-40}
     volumes:
       - rag-data:/data/rag
     ports:

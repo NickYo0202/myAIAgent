@@ -37,7 +37,7 @@ flowchart LR
 
     RAG --> MYSQL["MySQL: 文档与切片元数据"]
     RAG --> MILVUS["Milvus: 向量检索"]
-    RAG --> BGE["BGE embedding 服务"]
+    RAG --> BGE["bge-service: embedding :80 / rerank :81"]
     RAG --> BM25["本地 BM25 索引"]
 
     AGENT --> PY["python-agent FastAPI :8100"]
@@ -52,7 +52,7 @@ flowchart LR
 - 前端负责展示聊天、知识库、文生图界面。
 - Chat 服务负责会话、上下文、RAG 调用。
 - RAG 服务负责知识库的导入、切片、向量检索、关键词检索、回答生成和防幻觉校验。
-- Milvus 存向量，MySQL 存文档和切片元数据，BGE 服务负责生成 embedding。
+- Milvus 存向量，MySQL 存文档和切片元数据，BGE 服务负责生成 embedding 和 rerank 分数。
 - Agent 服务是 Java 到 Python Agent 的代理层。
 
 ## 3. 技术栈
@@ -64,6 +64,7 @@ flowchart LR
 | RAG 文档解析 | Apache PDFBox、Apache POI |
 | 向量数据库 | Milvus 2.6.x |
 | Embedding | BAAI/bge-small-zh-v1.5，通过 HuggingFace text-embeddings-inference 镜像提供 |
+| Rerank | BAAI/bge-reranker-base，与 embedding 同属 `bge-service` 容器但不是同一个模型 |
 | 关键词检索 | 本地 Java BM25 fallback |
 | 数据库 | MySQL 8.4 |
 | Agent | Python 3.11、FastAPI |
@@ -263,20 +264,25 @@ RAG_CHUNK_OVERLAP=80
 
 - Dense 向量检索：BGE embedding + Milvus。
 - Keyword 关键词检索：本地 Java BM25。
-- 分数融合：`denseWeight * vectorScore + bm25Weight * keywordScore`。
+- 初排融合：RRF，按 dense rank 和 BM25 rank 计算 `1 / (RAG_RRF_K + rank)` 后按 chunkId 合并。
+- 精排：RRF topN 候选调用 BGE reranker，按 query-document 相关性分数重排；失败或超时时回退 RRF。
 
 默认配置：
 
 ```text
-RAG_HYBRID_DENSE_WEIGHT=0.65
-RAG_HYBRID_BM25_WEIGHT=0.35
-RAG_MIN_SCORE=0.65
+RAG_RRF_K=60
+RAG_RERANK_ENABLED=true
+RAG_RERANK_BASE_URL=http://bge-service:81/v1
+RAG_RERANK_MODEL=bge-reranker-base
+RAG_RERANK_CANDIDATE_TOP_N=40
 ```
 
 为什么要混合检索：
 
 - 向量检索适合理解语义相近的问题。
 - BM25 适合命中人名、电话、项目名、技术名、精确关键词。
+- RRF 不直接比较 dense 和 BM25 原始分数，避免两路召回分数尺度不同导致某一路被压制。
+- reranker 直接判断 query-document 相关性，适合在候选集较小时做更精细排序。
 - 简历问答里，“电话是多少”“Nova-Market 是什么”“有几个项目”这类问题需要精确命中，不能只依赖向量相似度。
 
 Milvus BM25 Function 原计划优先使用，但 Java SDK 和当前本地环境对 BM25 Function 的创建和兼容性不稳定，所以当前按计划使用本地 BM25 作为稳定兜底。
@@ -421,6 +427,9 @@ RAG_EMBEDDING_PROVIDER=bge
 BGE_BASE_URL=http://bge-service/v1
 BGE_MODEL=bge-small-zh-v1.5
 BGE_DIMENSIONS=512
+RAG_RERANK_ENABLED=true
+RAG_RERANK_BASE_URL=http://bge-service:81/v1
+RAG_RERANK_MODEL=bge-reranker-base
 ```
 
 Milvus：
@@ -443,13 +452,16 @@ SPRING_DATASOURCE_DRIVER_CLASS_NAME=com.mysql.cj.jdbc.Driver
 
 ### 7.2 BGE 服务
 
-当前使用的模型是：
+当前 `bge-service` 同一个 Compose service 内启动两个进程：
 
 ```text
-BAAI/bge-small-zh-v1.5
+embedding: BAAI/bge-small-zh-v1.5, 端口 80, OpenAI 风格 /v1/embeddings
+rerank:    BAAI/bge-reranker-base, 端口 81, OpenAI 风格 /v1/rerank
 ```
 
-选择这个模型的原因：
+这两个模型不是同一个模型。embedding 模型负责把文本变成向量，用于 Milvus dense 召回；reranker 模型负责对 query 和候选 chunk 做交叉相关性打分，用于最终排序。两个进程共用 `bge-data` volume 缓存模型文件。
+
+选择 bge-small-zh-v1.5 作为 embedding 的原因：
 
 - 中文效果比英文通用小模型更适合中文知识库。
 - 模型相对小，适合本地开发。
@@ -457,8 +469,9 @@ BAAI/bge-small-zh-v1.5
 
 如果换模型，需要同步调整：
 
-- Docker Compose 中 `bge-service` 的 `--model-id`。
+- Docker Compose 中 `bge-service` 的 `BGE_EMBEDDING_MODEL` 或 `BGE_RERANK_MODEL`。
 - `BGE_MODEL`。
+- `RAG_RERANK_MODEL`。
 - `BGE_DIMENSIONS`。
 - Milvus collection 名称最好也换掉，避免新旧维度不一致。
 
@@ -509,7 +522,7 @@ BAAI/bge-small-zh-v1.5
 
 | 方向 | 当前状态 | 后续建议 |
 | --- | --- | --- |
-| BGE reranker | 暂未接入独立 reranker 模型 | 增加 `bge-reranker` 服务，对 topN chunk 做二次排序 |
+| BGE reranker | 已在同一个 `bge-service` 中接入 reranker 进程 | 后续补充 rerank 延迟、超时和命中率监控 |
 | 真实 SSE 流式 | 当前是模拟流式 | 改成 DeepSeek/Qwen stream API 原生转发 |
 | 长期记忆向量化 | 已完成 MVP，MySQL 主存储 + Milvus 语义检索 | 后续补真实用户体系、冲突合并、审计后台 |
 | LLM 会话摘要 | 当前摘要是规则拼接 | 调用模型生成高质量摘要，并保存版本 |
@@ -589,7 +602,7 @@ overlap 是相邻切片之间保留一点重复内容，避免切片边界把上
 
 ### Q14：为什么要混合检索？
 
-向量检索适合语义匹配，但对电话、邮箱、项目名、技术名等精确关键词不一定稳定。BM25 适合关键词命中。混合检索能兼顾语义理解和精确匹配。
+向量检索适合语义匹配，但对电话、邮箱、项目名、技术名等精确关键词不一定稳定。BM25 适合关键词命中。当前用 RRF 融合两路 rank，避免 dense 分数和 BM25 分数尺度不一致；再用 BGE reranker 对候选 chunk 做 query-document 精排。
 
 ### Q15：BM25 是什么？
 

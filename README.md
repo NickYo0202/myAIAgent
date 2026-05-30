@@ -63,7 +63,7 @@ docker compose up --build
 ```
 
 
-RAG 知识库默认使用 Milvus + bge-small-zh-v1.5：
+RAG 知识库默认使用 Milvus + bge-small-zh-v1.5 embedding，并启用 RRF 融合与 BGE reranker 精排：
 
 ```bash
 export RAG_VECTOR_STORE=milvus
@@ -73,9 +73,14 @@ export MILVUS_COLLECTION=agent_knowledge_chunks_bge_small_zh
 export BGE_BASE_URL=http://bge-service/v1
 export BGE_MODEL=bge-small-zh-v1.5
 export BGE_DIMENSIONS=512
+export RAG_RRF_K=60
+export RAG_RERANK_ENABLED=true
+export RAG_RERANK_BASE_URL=http://bge-service:81/v1
+export RAG_RERANK_MODEL=bge-reranker-base
+export RAG_RERANK_CANDIDATE_TOP_N=40
 ```
 
-`bge-service` 首次启动会下载 bge-small-zh-v1.5 模型，模型约 95.8MB，耗时取决于网络和机器性能。模型服务暂不可用时，RAG 服务会自动回退到本地 embedding，知识库接口不会整体不可用。
+`bge-service` 首次启动会下载两个模型：`BAAI/bge-small-zh-v1.5` 用于 embedding，`BAAI/bge-reranker-base` 用于 query-document rerank。两者不是同一个模型；Docker Compose 中仍只有一个 `bge-service`，但容器内部会同时启动 embedding 进程 `:80` 和 rerank 进程 `:81`，并共用 `bge-data` volume 缓存模型。RAG 检索先保留 Milvus dense 与本地 BM25 两路召回，用 RRF 解决两路分数尺度不一致的问题，再取候选集调用 reranker 精排；reranker 超时或失败时会 fail-open 回退到 RRF 排序。模型服务暂不可用时，RAG 服务会自动回退到本地 embedding，知识库接口不会整体不可用。
 
 启动后访问：
 
@@ -107,6 +112,6 @@ export BGE_DIMENSIONS=512
 ## 后续接入点
 
 - 将 `chat-service` 的 DeepSeek/Qwen 调用增强为可观测、可重试、可计费的模型网关
-- 将 `rag-service` 的简单重排升级为独立 Rerank 模型服务
+- 将 `rag-service` 的 reranker 调用增强为更完整的可观测、限流和熔断能力
 - 将 `python-agent` 的启发式规划替换为 LangGraph 状态图
 - 将 `auth-service` 演示 token 替换为 JWT + RBAC

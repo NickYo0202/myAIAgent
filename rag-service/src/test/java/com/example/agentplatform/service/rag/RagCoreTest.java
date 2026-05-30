@@ -104,8 +104,87 @@ class RagCoreTest {
         assertTrue(cache.getRetrieve("default", "Redis 怎么设计", 20, 20, 5).isEmpty());
     }
 
+    @Test
+    void rrfFusesDenseAndBm25RanksByChunkId() {
+        KnowledgeChunk denseFirst = chunk("c1", "项目经历", "Milvus 向量检索").withScore(0.90);
+        KnowledgeChunk shared = chunk("c2", "项目经历", "Redis 缓存和检索").withScore(0.80);
+        ChunkHit bm25First = hit("c2", 0.70, 3.0, 3.0);
+        ChunkHit bm25Second = hit("c3", 0.0, 2.0, 2.0);
+
+        List<ChunkHit> hits = new RrfFusion(60).fuse(List.of(denseFirst, shared), List.of(bm25First, bm25Second));
+
+        assertEquals("c2", hits.get(0).chunkId());
+        assertEquals(0.80, hits.get(0).vectorScore(), 0.0001);
+        assertEquals(3.0, hits.get(0).keywordScore(), 0.0001);
+        assertEquals((1.0 / 62) + (1.0 / 61), hits.get(0).rerankScore(), 0.0001);
+    }
+
+    @Test
+    void rrfKeepsDenseOnlyAndBm25OnlyChunks() {
+        KnowledgeChunk denseOnly = chunk("dense", "正文", "只有向量召回").withScore(0.60);
+        ChunkHit bm25Only = hit("bm25", 0.0, 2.5, 2.5);
+
+        List<ChunkHit> hits = new RrfFusion(60).fuse(List.of(denseOnly), List.of(bm25Only));
+
+        assertTrue(hits.stream().anyMatch(hit -> hit.chunkId().equals("dense") && hit.vectorScore() > 0 && hit.keywordScore() == 0));
+        assertTrue(hits.stream().anyMatch(hit -> hit.chunkId().equals("bm25") && hit.vectorScore() == 0 && hit.keywordScore() > 0));
+    }
+
+    @Test
+    void rerankerSuccessReordersByRerankerScore() {
+        List<ChunkHit> rrfHits = List.of(
+                hit("c1", 0.9, 0.0, 0.020),
+                hit("c2", 0.7, 1.0, 0.019)
+        );
+        RagReranker reranker = (query, documents) -> List.of(
+                new RerankResult(1, 0.95),
+                new RerankResult(0, 0.10)
+        );
+
+        List<ChunkHit> hits = new RagRerankSupport().rerankOrFallback("Redis", rrfHits, true, 40, reranker);
+
+        assertEquals("c2", hits.get(0).chunkId());
+        assertEquals(0.95, hits.get(0).rerankScore(), 0.0001);
+    }
+
+    @Test
+    void rerankerExceptionFallsBackToRrfOrder() {
+        List<ChunkHit> rrfHits = List.of(
+                hit("c1", 0.9, 0.0, 0.020),
+                hit("c2", 0.7, 1.0, 0.019)
+        );
+        RagReranker reranker = (query, documents) -> {
+            throw new IllegalStateException("timeout");
+        };
+
+        List<ChunkHit> hits = new RagRerankSupport().rerankOrFallback("Redis", rrfHits, true, 40, reranker);
+
+        assertSame(rrfHits, hits);
+        assertEquals("c1", hits.get(0).chunkId());
+    }
+
+    @Test
+    void retrieveCacheKeyIncludesRrfAndRerankerConfig() {
+        InMemoryRagRedisCache cache = new InMemoryRagRedisCache();
+        List<ChunkHit> hits = List.of(hit("c1", 0.8, 0.2, 0.7));
+        RagRetrieveCacheConfig rrfWithReranker = RagRetrieveCacheConfig.rrf(60, true, "bge-reranker-base");
+        RagRetrieveCacheConfig rrfWithoutReranker = RagRetrieveCacheConfig.rrf(60, false, "bge-reranker-base");
+        RagRetrieveCacheConfig otherRrfK = RagRetrieveCacheConfig.rrf(80, true, "bge-reranker-base");
+
+        cache.putRetrieve("default", "Redis 怎么设计", 20, 20, 5, hits, rrfWithReranker);
+
+        assertTrue(cache.getRetrieve("default", "Redis 怎么设计", 20, 20, 5, rrfWithReranker).isPresent());
+        assertTrue(cache.getRetrieve("default", "Redis 怎么设计", 20, 20, 5, rrfWithoutReranker).isEmpty());
+        assertTrue(cache.getRetrieve("default", "Redis 怎么设计", 20, 20, 5, otherRrfK).isEmpty());
+        assertTrue(cache.getRetrieve("default", "Redis 怎么设计", 20, 20, 5).isEmpty());
+    }
+
     private KnowledgeChunk chunk(String id, String section, String content) {
         return new KnowledgeChunk(id, "doc-1", "default", "resume.md", "resume.md", section, 0, 1, content, List.of(), 10, Map.of(), id, "", 0);
+    }
+
+    private ChunkHit hit(String id, double vectorScore, double keywordScore, double rerankScore) {
+        return new ChunkHit(id, "doc-1", "default", id + " content", "resume.md", "正文", 0, 1, vectorScore, keywordScore, rerankScore);
     }
 
     private static final class CountingEmbeddingModel implements EmbeddingModel {
@@ -146,12 +225,22 @@ class RagCoreTest {
 
         @Override
         public java.util.Optional<List<ChunkHit>> getRetrieve(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK) {
-            return java.util.Optional.ofNullable(retrieveResults.get(retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK)));
+            return getRetrieve(kbId, query, vectorTopN, keywordTopN, finalTopK, RagRetrieveCacheConfig.legacyWeighted());
+        }
+
+        @Override
+        public java.util.Optional<List<ChunkHit>> getRetrieve(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK, RagRetrieveCacheConfig config) {
+            return java.util.Optional.ofNullable(retrieveResults.get(retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK, config)));
         }
 
         @Override
         public void putRetrieve(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK, List<ChunkHit> hits) {
-            retrieveResults.put(retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK), hits);
+            putRetrieve(kbId, query, vectorTopN, keywordTopN, finalTopK, hits, RagRetrieveCacheConfig.legacyWeighted());
+        }
+
+        @Override
+        public void putRetrieve(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK, List<ChunkHit> hits, RagRetrieveCacheConfig config) {
+            retrieveResults.put(retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK, config), hits);
         }
 
         @Override
@@ -160,7 +249,11 @@ class RagCoreTest {
         }
 
         private String retrieveKey(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK) {
-            return kbId + "|" + versions.getOrDefault(kbId, 1L) + "|" + query + "|" + vectorTopN + "|" + keywordTopN + "|" + finalTopK;
+            return retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK, RagRetrieveCacheConfig.legacyWeighted());
+        }
+
+        private String retrieveKey(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK, RagRetrieveCacheConfig config) {
+            return kbId + "|" + versions.getOrDefault(kbId, 1L) + "|" + query + "|" + vectorTopN + "|" + keywordTopN + "|" + finalTopK + "|" + config.fusionMode() + "|" + config.rrfK() + "|" + config.rerankerEnabled() + "|" + config.rerankerModel();
         }
 
         private static org.springframework.beans.factory.ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> emptyRedisProvider() {

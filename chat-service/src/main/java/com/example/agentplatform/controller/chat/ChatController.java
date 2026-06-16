@@ -29,20 +29,24 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ChatController {
     private final ChatMemoryStore memoryStore;
     private final Map<String, ChatSession> sessions;
-    private final QueryRewriteService queryRewriteService = new QueryRewriteService();
+    private final QueryRewriteService queryRewriteService;
+    private final QueryRewriteMetrics queryRewriteMetrics;
     private final KnowledgeAnswerRouter knowledgeAnswerRouter = new KnowledgeAnswerRouter();
     private final MemoryService memoryService;
     private final LongTermMemoryService longTermMemoryService;
     private final ChatRedisCache redisCache;
     private final ChatSessionLock sessionLock;
 
-    public ChatController(LongTermMemoryService longTermMemoryService, ChatMemoryStore memoryStore, ChatRedisCache redisCache, ChatSessionLock sessionLock) {
+    public ChatController(LongTermMemoryService longTermMemoryService, ChatMemoryStore memoryStore, ChatRedisCache redisCache, ChatSessionLock sessionLock,
+                          QueryRewriteService queryRewriteService, QueryRewriteMetrics queryRewriteMetrics) {
         this.longTermMemoryService = longTermMemoryService;
         this.memoryStore = memoryStore;
         this.sessions = new ConcurrentHashMap<>(memoryStore.loadSessions());
         this.memoryService = new MemoryService(memoryStore, sessions);
         this.redisCache = redisCache;
         this.sessionLock = sessionLock;
+        this.queryRewriteService = queryRewriteService;
+        this.queryRewriteMetrics = queryRewriteMetrics;
     }
 
     @PostMapping("/session")
@@ -69,11 +73,14 @@ public class ChatController {
             ChatMessage userMessage = new ChatMessage(UUID.randomUUID().toString(), "user", request.content(), estimateTokens(request.content()), false, Map.of(), Instant.now());
             session.messages().add(userMessage);
             List<ChatMessage> recent = recentMessages(session, 10);
-            String rewrittenQuery = queryRewriteService.rewrite(request.content(), recent, session.summary());
+            QueryRewriteResult rewriteResult = queryRewriteService.rewriteDetailed(request.content(), recent, session.summary());
+            String rewrittenQuery = rewriteResult.rewrittenQuery();
             List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70);
             String memoryContext = longTermMemoryService.buildPromptContext(memories);
             // 对话回答优先走知识库；知识库没有依据时才使用长期记忆或拒答，避免模型自由发挥。
-            String answer = knowledgeAnswerRouter.answer(request.content(), rewrittenQuery, session.summary(), recent, memoryContext);
+            KnowledgeAnswerResult answerResult = knowledgeAnswerRouter.answerDetailed(request.content(), rewrittenQuery, session.summary(), recent, memoryContext);
+            queryRewriteMetrics.recordRetrieval(rewriteResult, answerResult.ragHit());
+            String answer = answerResult.answer();
             ChatMessage assistantMessage = new ChatMessage(UUID.randomUUID().toString(), "assistant", answer, estimateTokens(answer), false, Map.of("rewrittenQuery", rewrittenQuery), Instant.now());
             session.messages().add(assistantMessage);
             ChatSession updated = updateSession(session, memoryService.updateSummaryIfNeeded(session));

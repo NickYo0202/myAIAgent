@@ -10,9 +10,12 @@ import com.example.agentplatform.util.chat.embedding.*;
 import com.example.agentplatform.util.chat.redis.*;
 import com.example.agentplatform.util.chat.vector.*;
 
-import org.springframework.web.bind.annotation.*;
-
-import java.util.*;
-
-public record QueryRewriteResponse(String rewrittenQuery) {
+public record QueryRewriteResponse(
+        String rewrittenQuery,
+        boolean changed,
+        String strategy,
+        double confidence,
+        String reason,
+        long latencyMs
+) {
 }

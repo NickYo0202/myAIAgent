@@ -18,7 +18,7 @@ flowchart TD
 
     G -->|独立事实问题<br/>如 电话/最新项目/几个项目| H["不改写<br/>rewrittenQuery = 原问题"]
 
-    G -->|短问题或追问<br/>如 这个/刚才/继续/还有| I["拼接最近 topic<br/>topic + 当前追问"]
+    G -->|短问题或追问<br/>如 他/这个/刚才/继续/还有| I["LLM 改写<br/>DeepSeek -> Qwen<br/>失败回退规则拼接"]
 
     H --> J["KnowledgeAnswerRouter.answer()"]
     I --> J
@@ -116,7 +116,41 @@ BM25：
 - 不属于大模型，是传统检索算法
 ```
 
-DeepSeek / Qwen 在当前 RAG 里是可选调用：
+DeepSeek / Qwen 在当前 RAG 和 Query Rewrite 里是可选调用：
+
+```text
+Query Rewrite：
+- 规则先判断是否需要改写。
+- 独立事实题、完整问题、简历确定性问题直接跳过。
+- 指代、省略、短追问、上下文依赖问题调用 DeepSeek。
+- DeepSeek 失败后降级 Qwen。
+- 两个模型都失败时回退规则改写；不写入真实 API Key 时默认会走此回退。
+- LLM JSON 输出字段：originalQuery、rewrittenQuery、changed、confidence、reason。
+```
+
+相关配置位于 `chat-service/src/main/resources/application.yml`：
+
+```yaml
+agent:
+  query-rewrite:
+    enabled: true
+    primary-provider: deepseek
+    fallback-provider: qwen
+    max-history-messages: 10
+    max-rewritten-length: 160
+    timeout-seconds: 8
+```
+
+Query Rewrite API：
+
+```text
+POST /api/query/rewrite
+返回 rewrittenQuery、changed、strategy、confidence、reason、latencyMs。
+
+GET /api/query/rewrite/metrics
+返回 rewrite_total、rewrite_changed_total、rewrite_skipped_total、rewrite_failed_total、
+rewrite_hit_total、rewrite_hit_rate、retrieval_success_rate、rewrite_latency_avg_ms。
+```
 
 ```text
 RAG_ANSWER_MODE=extractive  默认

@@ -12,6 +12,7 @@ public class AgentRedisProperties {
     private final Rag rag = new Rag();
     private final Memory memory = new Memory();
     private final Version version = new Version();
+    private final Stream stream = new Stream();
 
     public boolean isEnabled() {
         return enabled;
@@ -59,6 +60,10 @@ public class AgentRedisProperties {
 
     public Version getVersion() {
         return version;
+    }
+
+    public Stream getStream() {
+        return stream;
     }
 
     public static class Session {
@@ -151,6 +156,36 @@ public class AgentRedisProperties {
 
         public void setKeyTtlSeconds(long keyTtlSeconds) {
             this.keyTtlSeconds = keyTtlSeconds;
+        }
+    }
+
+    public static class Stream {
+        private long replayTtlSeconds = 1800;
+        private int maxEvents = 1024;
+        private long cancelTtlSeconds = 1800;
+
+        public long getReplayTtlSeconds() {
+            return replayTtlSeconds;
+        }
+
+        public void setReplayTtlSeconds(long replayTtlSeconds) {
+            this.replayTtlSeconds = replayTtlSeconds;
+        }
+
+        public int getMaxEvents() {
+            return maxEvents;
+        }
+
+        public void setMaxEvents(int maxEvents) {
+            this.maxEvents = maxEvents;
+        }
+
+        public long getCancelTtlSeconds() {
+            return cancelTtlSeconds;
+        }
+
+        public void setCancelTtlSeconds(long cancelTtlSeconds) {
+            this.cancelTtlSeconds = cancelTtlSeconds;
         }
     }
 }

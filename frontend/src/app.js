@@ -12,6 +12,8 @@ const input = document.querySelector("#input");
 const mode = document.querySelector("#mode");
 const title = document.querySelector("#view-title");
 const status = document.querySelector("#service-status");
+const stopStreamButton = document.querySelector("#stop-stream");
+let activeStream = null;
 
 function setStatus(text, tone = "idle") {
   status.textContent = text;
@@ -78,6 +80,7 @@ function addMessage(role, content, time = new Date()) {
   item.append(meta, body);
   messages.appendChild(item);
   messages.scrollTop = messages.scrollHeight;
+  return {item, meta, body};
 }
 
 function addImageMessage(role, content, imageUrl, time = new Date()) {
@@ -106,6 +109,117 @@ async function sendChat(content) {
     method: "POST",
     body: JSON.stringify({sessionId: "frontend-demo", content, model: "deepseek"}),
   }).then((data) => ({content: data.content, time: data.createTime}));
+}
+
+function createStreamId() {
+  return crypto.randomUUID ? crypto.randomUUID() : `stream-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function parseSseBlock(block) {
+  const event = {id: null, type: "message", data: ""};
+  for (const line of block.split("\n")) {
+    if (line.startsWith("id:")) {
+      event.id = Number(line.slice(3).trim());
+    } else if (line.startsWith("event:")) {
+      event.type = line.slice(6).trim();
+    } else if (line.startsWith("data:")) {
+      event.data += line.slice(5).trim();
+    }
+  }
+  try {
+    event.data = event.data ? JSON.parse(event.data) : {};
+  } catch (error) {
+    event.data = {content: event.data};
+  }
+  return event;
+}
+
+async function consumeSse(response, onEvent) {
+  if (!response.ok || !response.body) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, {stream: true});
+    const blocks = buffer.split(/\n\n/);
+    buffer = blocks.pop() || "";
+    for (const block of blocks) {
+      if (block.trim()) {
+        onEvent(parseSseBlock(block));
+      }
+    }
+  }
+  if (buffer.trim()) {
+    onEvent(parseSseBlock(buffer));
+  }
+}
+
+async function streamChat(content) {
+  const streamId = createStreamId();
+  const controller = new AbortController();
+  const assistant = addMessage("assistant", "");
+  let tokenCount = 0;
+  let elapsedMs = 0;
+  let lastEventId = null;
+  let answer = "";
+  activeStream = {streamId, controller};
+  stopStreamButton.hidden = false;
+
+  const applyEvent = (event) => {
+    if (event.id) {
+      lastEventId = event.id;
+    }
+    if (event.type === "meta") {
+      assistant.meta.textContent = `助手 · ${formatTime()} · ${event.data.provider || "stream"}`;
+    }
+    if (event.type === "token") {
+      const token = event.data.content || "";
+      answer += token;
+      tokenCount += 1;
+      assistant.body.textContent = answer;
+      messages.scrollTop = messages.scrollHeight;
+      setStatus(`${tokenCount} tokens`, "busy");
+    }
+    if (event.type === "metrics") {
+      tokenCount = Number(event.data.tokenCount ?? tokenCount);
+      elapsedMs = Number(event.data.elapsedMs ?? elapsedMs);
+      assistant.meta.textContent = `助手 · ${formatTime()} · ${tokenCount} tokens · ${elapsedMs} ms`;
+    }
+    if (event.type === "error") {
+      throw new Error(event.data.message || "stream error");
+    }
+  };
+
+  const postStream = (lastId = null) => fetch("/api/chat/stream", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({sessionId: "frontend-demo", content, model: "deepseek", streamId, lastEventId: lastId}),
+    signal: controller.signal,
+  });
+
+  try {
+    await consumeSse(await postStream(), applyEvent);
+    setStatus(`完成 · ${tokenCount} tokens · ${elapsedMs} ms`, "ok");
+    return {content: answer, time: new Date()};
+  } catch (error) {
+    if (controller.signal.aborted) {
+      setStatus(`已停止 · ${tokenCount} tokens`, "idle");
+      return {content: answer, time: new Date()};
+    }
+    if (lastEventId != null) {
+      await consumeSse(await postStream(lastEventId), applyEvent);
+      setStatus(`完成 · ${tokenCount} tokens · ${elapsedMs} ms`, "ok");
+      return {content: answer, time: new Date()};
+    }
+    throw error;
+  } finally {
+    stopStreamButton.hidden = true;
+    activeStream = null;
+  }
 }
 
 async function runAgent(content) {
@@ -144,12 +258,29 @@ form.addEventListener("submit", async (event) => {
   addMessage("user", content);
   setStatus("请求中", "busy");
   try {
-    const answer = mode.value === "agent" ? await runAgent(content) : await sendChat(content);
-    addMessage("assistant", answer.content, answer.time);
-    setStatus("完成", "ok");
+    if (mode.value === "agent") {
+      const answer = await runAgent(content);
+      addMessage("assistant", answer.content, answer.time);
+      setStatus("完成", "ok");
+    } else {
+      await streamChat(content);
+    }
   } catch (error) {
     addMessage("assistant", `请求失败：${error.message}`);
     setStatus("失败", "error");
+  }
+});
+
+stopStreamButton.addEventListener("click", async () => {
+  if (!activeStream) return;
+  const {streamId, controller} = activeStream;
+  controller.abort();
+  stopStreamButton.hidden = true;
+  setStatus("停止中", "busy");
+  try {
+    await requestJson(`/api/chat/stream/${encodeURIComponent(streamId)}/cancel`, {method: "POST"});
+  } catch (error) {
+    setStatus(`停止失败：${error.message}`, "error");
   }
 });
 

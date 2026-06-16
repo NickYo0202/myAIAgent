@@ -12,16 +12,25 @@ import com.example.agentplatform.util.chat.vector.*;
 
 import com.example.agentplatform.common.web.ApiResponse;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.springframework.http.MediaType;
+import org.springframework.http.codec.ServerSentEvent;
 
 import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Flux;
 
-import java.time.Duration;
 import java.time.Instant;
+import java.time.Duration;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @RestController
 @RequestMapping("/api/chat")
@@ -36,9 +45,16 @@ public class ChatController {
     private final LongTermMemoryService longTermMemoryService;
     private final ChatRedisCache redisCache;
     private final ChatSessionLock sessionLock;
+    private final ModelStreamService modelStreamService;
+    private final ChatStreamReplayBuffer replayBuffer;
+    private final Map<String, ActiveStream> activeStreams = new ConcurrentHashMap<>();
+    private final HttpClient httpClient = HttpClient.newHttpClient();
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final String ragBaseUrl = System.getenv().getOrDefault("RAG_BASE_URL", "http://rag-service:8083/api/rag").trim();
 
-    public ChatController(LongTermMemoryService longTermMemoryService, ChatMemoryStore memoryStore, ChatRedisCache redisCache, ChatSessionLock sessionLock,
-                          QueryRewriteService queryRewriteService, QueryRewriteMetrics queryRewriteMetrics) {
+    public ChatController(LongTermMemoryService longTermMemoryService, ChatMemoryStore memoryStore, ChatRedisCache redisCache,
+                          ChatSessionLock sessionLock, QueryRewriteService queryRewriteService, QueryRewriteMetrics queryRewriteMetrics,
+                          ModelStreamService modelStreamService, ChatStreamReplayBuffer replayBuffer) {
         this.longTermMemoryService = longTermMemoryService;
         this.memoryStore = memoryStore;
         this.sessions = new ConcurrentHashMap<>(memoryStore.loadSessions());
@@ -47,6 +63,8 @@ public class ChatController {
         this.sessionLock = sessionLock;
         this.queryRewriteService = queryRewriteService;
         this.queryRewriteMetrics = queryRewriteMetrics;
+        this.modelStreamService = modelStreamService;
+        this.replayBuffer = replayBuffer;
     }
 
     @PostMapping("/session")
@@ -105,17 +123,58 @@ public class ChatController {
         return ApiResponse.success(redisCache.state(sessionId).orElseGet(() -> Map.of("status", "UNKNOWN")));
     }
 
-    @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public Flux<String> stream(@RequestParam String sessionId, @RequestParam String content,
-                        @RequestParam(defaultValue = "deepseek") String model) {
-        ChatSession session = session(sessionId, "Stream Chat");
-        String rewrittenQuery = queryRewriteService.rewrite(content, recentMessages(session, 10), session.summary());
+    @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Flux<ServerSentEvent<Map<String, Object>>> stream(@RequestBody ChatStreamRequest request) {
+        String streamId = request.streamId() == null || request.streamId().isBlank() ? UUID.randomUUID().toString() : request.streamId();
+        if (request.lastEventId() != null) {
+            return Flux.fromIterable(replayBuffer.replayOrError(streamId, request.lastEventId()))
+                    .map(this::toSse);
+        }
+        ChatSession session = session(request.sessionId(), "Stream Chat");
+        ChatMessage userMessage = new ChatMessage(UUID.randomUUID().toString(), "user", request.content(), estimateTokens(request.content()), false, Map.of(), Instant.now());
+        session.messages().add(userMessage);
+        List<ChatMessage> recent = recentMessages(session, 10);
+        QueryRewriteResult rewriteResult = queryRewriteService.rewriteDetailed(request.content(), recent, session.summary());
+        String rewrittenQuery = rewriteResult.rewrittenQuery();
         List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70);
-        String answer = knowledgeAnswerRouter.answer(content, rewrittenQuery, session.summary(), recentMessages(session, 10), longTermMemoryService.buildPromptContext(memories));
-        return Flux.fromArray(answer.split(" "))
-                .delayElements(Duration.ofMillis(80))
-                .map(token -> "data: " + token + "\n\n")
-                .concatWithValues("data: [DONE]\n\n");
+        String memoryContext = longTermMemoryService.buildPromptContext(memories);
+        List<Map<String, Object>> chunks = retrieveKnowledge(request.sessionId(), request.content(), rewrittenQuery);
+        queryRewriteMetrics.recordRetrieval(rewriteResult, !chunks.isEmpty());
+        ActiveStream active = new ActiveStream(session.id(), userMessage.id(), new StringBuilder(), new AtomicBoolean(false), new AtomicBoolean(false), new ConcurrentHashMap<>());
+        activeStreams.put(streamId, active);
+        redisCache.markGenerating(session.id());
+
+        Flux<ChatStreamEvent> events = chunks.isEmpty()
+                ? unknownStream()
+                : modelStreamService.stream(request.model(), buildGroundedPrompt(request.content(), rewrittenQuery, session.summary(), recent, memoryContext, chunks), streamId);
+
+        return events
+                .takeUntilOther(cancelSignal(streamId, active))
+                .onErrorResume(error -> Flux.just(new ChatStreamEvent(nextReplayId(streamId), ChatStreamEventType.ERROR, Map.of("message", error.getMessage()))))
+                .doOnNext(event -> handleStreamEvent(streamId, active, event))
+                .doOnCancel(() -> active.cancelled().set(true))
+                .doFinally(signalType -> finishStream(streamId, session, active))
+                .map(this::toSse);
+    }
+
+    @PostMapping("/stream/{streamId}/cancel")
+    public ApiResponse<Map<String, Object>> cancel(@PathVariable("streamId") String streamId) {
+        ActiveStream active = activeStreams.get(streamId);
+        if (active != null) {
+            active.cancelled().set(true);
+        }
+        replayBuffer.cancel(streamId);
+        modelStreamService.cancel(streamId);
+        return ApiResponse.success(Map.of("streamId", streamId, "status", "cancelled"));
+    }
+
+
+    private Flux<Long> cancelSignal(String streamId, ActiveStream active) {
+        return Flux.interval(Duration.ofMillis(250))
+                .filter(ignored -> active.cancelled().get() || replayBuffer.isCancelled(streamId))
+                .next()
+                .doOnNext(ignored -> active.cancelled().set(true))
+                .flux();
     }
 
     private ChatSession session(String sessionId, String fallbackTitle) {
@@ -138,6 +197,139 @@ public class ChatController {
         return text == null || text.isBlank() ? 0 : Math.max(1, text.length() / 2);
     }
 
+    private Flux<ChatStreamEvent> unknownStream() {
+        return Flux.just(
+                new ChatStreamEvent(1, ChatStreamEventType.META, Map.of("provider", "local", "model", "unknown-refusal")),
+                new ChatStreamEvent(2, ChatStreamEventType.TOKEN, Map.of("content", "不知道。当前知识库中没有找到可回答这个问题的依据。")),
+                new ChatStreamEvent(3, ChatStreamEventType.METRICS, Map.of("tokenCount", 1, "elapsedMs", 0, "ttftMs", 0)),
+                new ChatStreamEvent(4, ChatStreamEventType.DONE, Map.of())
+        );
+    }
+
+    private void handleStreamEvent(String streamId, ActiveStream active, ChatStreamEvent event) {
+        replayBuffer.append(streamId, event);
+        if (event.type() == ChatStreamEventType.TOKEN) {
+            Object content = event.data().get("content");
+            if (content instanceof String text) {
+                active.answer().append(text);
+            }
+        }
+        if (event.type() == ChatStreamEventType.METRICS) {
+            active.metrics().putAll(event.data());
+        }
+    }
+
+    private void finishStream(String streamId, ChatSession session, ActiveStream active) {
+        if (!active.saved().compareAndSet(false, true)) {
+            return;
+        }
+        String answer = active.answer().toString();
+        String status = active.cancelled().get() ? "cancelled" : "completed";
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("streamId", streamId);
+        metadata.put("streamStatus", status);
+        metadata.putAll(active.metrics());
+        ChatMessage assistantMessage = new ChatMessage(UUID.randomUUID().toString(), "assistant", answer, estimateTokens(answer), false, metadata, Instant.now());
+        session.messages().add(assistantMessage);
+        ChatSession updated = updateSession(session, memoryService.updateSummaryIfNeeded(session));
+        longTermMemoryService.captureAfterChat(updated, active.userMessageId(), lastUserContent(session), answer);
+        memoryStore.saveSessions(sessions);
+        redisCache.saveSession(updated, recentMessages(updated, 10));
+        activeStreams.remove(streamId);
+    }
+
+    private String lastUserContent(ChatSession session) {
+        for (int i = session.messages().size() - 1; i >= 0; i--) {
+            ChatMessage message = session.messages().get(i);
+            if ("user".equals(message.role())) {
+                return message.content();
+            }
+        }
+        return "";
+    }
+
+    private ServerSentEvent<Map<String, Object>> toSse(ChatStreamEvent event) {
+        return ServerSentEvent.<Map<String, Object>>builder(event.data())
+                .id(Long.toString(event.id()))
+                .event(event.type().eventName())
+                .build();
+    }
+
+    private long nextReplayId(String streamId) {
+        List<ChatStreamEvent> events = replayBuffer.replay(streamId, 0);
+        return events.isEmpty() ? 1 : events.get(events.size() - 1).id() + 1;
+    }
+
+    private List<Map<String, Object>> retrieveKnowledge(String sessionId, String originalQuery, String rewrittenQuery) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("kbId", "default");
+        body.put("sessionId", sessionId);
+        body.put("originalQuery", originalQuery);
+        body.put("rewrittenQuery", rewrittenQuery == null || rewrittenQuery.isBlank() ? originalQuery : rewrittenQuery);
+        body.put("vectorTopN", 20);
+        body.put("keywordTopN", 20);
+        body.put("finalTopK", 5);
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(normalizeBaseUrl(ragBaseUrl) + "/retrieve"))
+                    .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                    .build();
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                return List.of();
+            }
+            Map<String, Object> payload = objectMapper.readValue(response.body(), new TypeReference<>() {});
+            if (!(payload.get("code") instanceof Number code) || code.intValue() != 0 || !(payload.get("data") instanceof List<?> data)) {
+                return List.of();
+            }
+            List<Map<String, Object>> chunks = new ArrayList<>();
+            for (Object item : data) {
+                if (item instanceof Map<?, ?> map && map.get("content") instanceof String content && !content.isBlank()) {
+                    Map<String, Object> chunk = new LinkedHashMap<>();
+                    map.forEach((key, value) -> chunk.put(String.valueOf(key), value));
+                    chunks.add(chunk);
+                }
+            }
+            return chunks;
+        } catch (Exception ignored) {
+            return List.of();
+        }
+    }
+
+    private String buildGroundedPrompt(String originalQuestion, String rewrittenQuery, String summary, List<ChatMessage> recentMessages,
+                                       String memoryContext, List<Map<String, Object>> chunks) {
+        StringBuilder prompt = new StringBuilder();
+        prompt.append("请只根据【知识库上下文】回答问题。上下文没有依据时，只回答“不知道”。\n");
+        if (summary != null && !summary.isBlank()) {
+            prompt.append("\n【会话摘要】\n").append(summary).append('\n');
+        }
+        if (memoryContext != null && !memoryContext.isBlank()) {
+            prompt.append("\n【长期记忆】\n").append(memoryContext).append('\n');
+        }
+        if (recentMessages != null && !recentMessages.isEmpty()) {
+            prompt.append("\n【最近消息】\n");
+            recentMessages.stream().limit(8).forEach(message -> prompt.append(message.role()).append(": ").append(message.content()).append('\n'));
+        }
+        prompt.append("\n【知识库上下文】\n");
+        for (int i = 0; i < chunks.size(); i++) {
+            Map<String, Object> chunk = chunks.get(i);
+            prompt.append("[").append(i + 1).append("] ")
+                    .append(String.valueOf(chunk.getOrDefault("source", "unknown")))
+                    .append(" #").append(String.valueOf(chunk.getOrDefault("chunkIndex", i)))
+                    .append('\n')
+                    .append(String.valueOf(chunk.get("content")))
+                    .append('\n');
+        }
+        prompt.append("\n【用户原问题】\n").append(originalQuestion == null ? "" : originalQuestion);
+        prompt.append("\n【改写后问题】\n").append(rewrittenQuery == null || rewrittenQuery.isBlank() ? originalQuestion : rewrittenQuery);
+        return prompt.toString();
+    }
+
+    private String normalizeBaseUrl(String baseUrl) {
+        return baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+    }
+
     private String buildPrompt(ChatSession session, String current) {
         int from = Math.max(0, session.messages().size() - 8);
         StringBuilder prompt = new StringBuilder("You are an enterprise AI assistant.\n");
@@ -152,5 +344,9 @@ public class ChatController {
         session.messages().subList(from, session.messages().size())
                 .forEach(message -> prompt.append(message.role()).append(": ").append(message.content()).append('\n'));
         return prompt.toString();
+    }
+
+    private record ActiveStream(String sessionId, String userMessageId, StringBuilder answer, AtomicBoolean cancelled,
+                                AtomicBoolean saved, Map<String, Object> metrics) {
     }
 }

@@ -161,7 +161,7 @@ h2 {
 
 .composer {
   display: grid;
-  grid-template-columns: 120px minmax(0, 1fr) 96px;
+  grid-template-columns: 120px minmax(0, 1fr) 84px 96px;
   gap: 10px;
 }
 
@@ -299,6 +299,14 @@ button {
   padding: 0 12px;
   color: #176b78;
   background: #ffffff;
+}
+
+.composer .secondary-button {
+  height: 44px;
+}
+
+.stop-button[hidden] {
+  display: none;
 }
 
 .knowledge-docs,

@@ -51,6 +51,10 @@ agent:
       search-cache-ttl-seconds: ${AGENT_REDIS_MEMORY_SEARCH_CACHE_TTL_SECONDS:1800}
     version:
       key-ttl-seconds: ${AGENT_REDIS_VERSION_KEY_TTL_SECONDS:0}
+    stream:
+      replay-ttl-seconds: ${AGENT_REDIS_STREAM_REPLAY_TTL_SECONDS:1800}
+      max-events: ${AGENT_REDIS_STREAM_MAX_EVENTS:1024}
+      cancel-ttl-seconds: ${AGENT_REDIS_STREAM_CANCEL_TTL_SECONDS:1800}
   memory:
     enabled: ${AGENT_MEMORY_ENABLED:true}
     default-user-id: ${AGENT_MEMORY_DEFAULT_USER_ID:dev-user}

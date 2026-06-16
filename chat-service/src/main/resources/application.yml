@@ -18,6 +18,21 @@ spring:
     driver-class-name: ${SPRING_DATASOURCE_DRIVER_CLASS_NAME:com.mysql.cj.jdbc.Driver}
 
 agent:
+  query-rewrite:
+    enabled: ${AGENT_QUERY_REWRITE_ENABLED:true}
+    primary-provider: ${AGENT_QUERY_REWRITE_PRIMARY_PROVIDER:deepseek}
+    fallback-provider: ${AGENT_QUERY_REWRITE_FALLBACK_PROVIDER:qwen}
+    max-history-messages: ${AGENT_QUERY_REWRITE_MAX_HISTORY_MESSAGES:10}
+    max-rewritten-length: ${AGENT_QUERY_REWRITE_MAX_REWRITTEN_LENGTH:160}
+    timeout-seconds: ${AGENT_QUERY_REWRITE_TIMEOUT_SECONDS:8}
+    deepseek:
+      base-url: ${AGENT_QUERY_REWRITE_DEEPSEEK_BASE_URL:${DEEPSEEK_BASE_URL:https://api.deepseek.com}}
+      model: ${AGENT_QUERY_REWRITE_DEEPSEEK_MODEL:${DEEPSEEK_MODEL:deepseek-chat}}
+      api-key: ${AGENT_QUERY_REWRITE_DEEPSEEK_API_KEY:${DEEPSEEK_API_KEY:}}
+    qwen:
+      base-url: ${AGENT_QUERY_REWRITE_QWEN_BASE_URL:${QWEN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}}
+      model: ${AGENT_QUERY_REWRITE_QWEN_MODEL:${QWEN_MODEL:qwen3.6-plus}}
+      api-key: ${AGENT_QUERY_REWRITE_QWEN_API_KEY:${QWEN_API_KEY:}}
   redis:
     enabled: ${AGENT_REDIS_ENABLED:true}
     env: ${AGENT_REDIS_ENV:dev}
@@ -36,6 +51,10 @@ agent:
       search-cache-ttl-seconds: ${AGENT_REDIS_MEMORY_SEARCH_CACHE_TTL_SECONDS:1800}
     version:
       key-ttl-seconds: ${AGENT_REDIS_VERSION_KEY_TTL_SECONDS:0}
+    stream:
+      replay-ttl-seconds: ${AGENT_REDIS_STREAM_REPLAY_TTL_SECONDS:1800}
+      max-events: ${AGENT_REDIS_STREAM_MAX_EVENTS:1024}
+      cancel-ttl-seconds: ${AGENT_REDIS_STREAM_CANCEL_TTL_SECONDS:1800}
   memory:
     enabled: ${AGENT_MEMORY_ENABLED:true}
     default-user-id: ${AGENT_MEMORY_DEFAULT_USER_ID:dev-user}

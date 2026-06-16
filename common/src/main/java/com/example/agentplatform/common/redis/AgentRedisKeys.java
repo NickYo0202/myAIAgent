@@ -29,6 +29,18 @@ public class AgentRedisKeys {
         return prefix + "lock:chat:session:" + clean(sessionId);
     }
 
+    public String chatStreamEvents(String streamId) {
+        return prefix + "chat:stream:" + clean(streamId) + ":events";
+    }
+
+    public String chatStreamState(String streamId) {
+        return prefix + "chat:stream:" + clean(streamId) + ":state";
+    }
+
+    public String chatStreamCancel(String streamId) {
+        return prefix + "chat:stream:" + clean(streamId) + ":cancel";
+    }
+
     public String embedding(String model, String text) {
         return prefix + "embedding:" + clean(model) + ":" + sha256(text);
     }

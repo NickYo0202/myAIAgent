@@ -21,10 +21,13 @@ import java.util.*;
 
 public class QueryRewriteController {
     private final ChatMemoryStore memoryStore;
-    private final QueryRewriteService rewriteService = new QueryRewriteService();
+    private final QueryRewriteService rewriteService;
+    private final QueryRewriteMetrics rewriteMetrics;
 
-    public QueryRewriteController(ChatMemoryStore memoryStore) {
+    public QueryRewriteController(ChatMemoryStore memoryStore, QueryRewriteService rewriteService, QueryRewriteMetrics rewriteMetrics) {
         this.memoryStore = memoryStore;
+        this.rewriteService = rewriteService;
+        this.rewriteMetrics = rewriteMetrics;
     }
 
     @PostMapping("/rewrite")
@@ -32,8 +35,13 @@ public class QueryRewriteController {
         ChatSession session = memoryStore.loadSessions().get(request.sessionId());
         List<ChatMessage> messages = session == null ? List.of() : session.messages();
         String summary = session == null ? "" : session.summary();
-        String rewritten = rewriteService.rewrite(request.userQuery(), tail(messages, 10), summary);
-        return ApiResponse.success(new QueryRewriteResponse(rewritten));
+        QueryRewriteResult result = rewriteService.rewriteDetailed(request.userQuery(), tail(messages, 10), summary);
+        return ApiResponse.success(new QueryRewriteResponse(result.rewrittenQuery(), result.changed(), result.strategy(), result.confidence(), result.reason(), result.latencyMs()));
+    }
+
+    @GetMapping("/rewrite/metrics")
+    public ApiResponse<Map<String, Object>> metrics() {
+        return ApiResponse.success(rewriteMetrics.snapshot());
     }
 
     private List<ChatMessage> tail(List<ChatMessage> messages, int limit) {

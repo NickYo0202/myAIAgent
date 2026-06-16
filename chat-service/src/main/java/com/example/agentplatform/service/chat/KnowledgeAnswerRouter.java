@@ -38,17 +38,21 @@ public class KnowledgeAnswerRouter {
     private final String ragBaseUrl = System.getenv().getOrDefault("RAG_BASE_URL", "http://rag-service:8083/api/rag").trim();
 
     public String answer(String originalQuestion, String rewrittenQuery, String summary, List<ChatMessage> recentMessages, String memoryContext) {
+        return answerDetailed(originalQuestion, rewrittenQuery, summary, recentMessages, memoryContext).answer();
+    }
+
+    public KnowledgeAnswerResult answerDetailed(String originalQuestion, String rewrittenQuery, String summary, List<ChatMessage> recentMessages, String memoryContext) {
         if (originalQuestion == null || originalQuestion.isBlank()) {
-            return UNKNOWN_ANSWER;
+            return new KnowledgeAnswerResult(UNKNOWN_ANSWER, false);
         }
         Optional<String> knowledgeAnswer = queryKnowledgeBase(originalQuestion, rewrittenQuery, summary, recentMessages);
         if (knowledgeAnswer.isPresent()) {
-            return knowledgeAnswer.get();
+            return new KnowledgeAnswerResult(knowledgeAnswer.get(), true);
         }
         if (memoryContext != null && !memoryContext.isBlank()) {
-            return new ModelRouter().chat("deepseek", buildMemoryPrompt(originalQuestion, rewrittenQuery, summary, recentMessages, memoryContext));
+            return new KnowledgeAnswerResult(new ModelRouter().chat("deepseek", buildMemoryPrompt(originalQuestion, rewrittenQuery, summary, recentMessages, memoryContext)), false);
         }
-        return UNKNOWN_ANSWER;
+        return new KnowledgeAnswerResult(UNKNOWN_ANSWER, false);
     }
 
     private String buildMemoryPrompt(String originalQuestion, String rewrittenQuery, String summary, List<ChatMessage> recentMessages, String memoryContext) {

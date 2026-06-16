@@ -6,7 +6,7 @@
 
 - `gateway-service`: API 网关健康检查入口
 - `auth-service`: 登录与用户信息演示接口
-- `chat-service`: 会话管理、上下文拼接、SSE 流式聊天
+- `chat-service`: 会话管理、上下文拼接、真实 SSE 流式聊天
 - `rag-service`: 文档导入、切片、RRF 混合召回、BGE rerank 精排与知识库问答
 - `agent-service`: Java 到 Python Agent 的代理服务
 - `image-service`: 文生图任务队列入口
@@ -96,11 +96,13 @@ export RAG_RERANK_CANDIDATE_TOP_N=40
 
 通过 Nginx 统一入口访问 API 时，直接使用 `http://localhost:8080/api/...`。
 
+聊天流式输出使用模型原生 streaming：`POST /api/chat/stream` 会返回 `meta/token/metrics/error/done` SSE 事件。SSE replay buffer 使用 Redis Stream 保存短期事件，默认 TTL 30 分钟；客户端断线后可携带 `streamId + lastEventId` 重新请求补发缺失事件。Redis 不可用时，单实例会回退到进程内短期 buffer。
+
 ## 核心接口
 
 - `POST /api/chat/session`
 - `POST /api/chat/send`
-- `GET /api/chat/stream`
+- `POST /api/chat/stream`
 - `POST /api/rag/documents`
 - `POST /api/rag/query`
 - `POST /api/agents/execute`

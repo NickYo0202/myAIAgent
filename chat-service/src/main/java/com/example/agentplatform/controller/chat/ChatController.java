@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Flux;
 
 import java.time.Instant;
+import java.time.Duration;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -139,6 +140,7 @@ public class ChatController {
                 : modelStreamService.stream(request.model(), buildGroundedPrompt(request.content(), rewrittenQuery, session.summary(), recent, memoryContext, chunks), streamId);
 
         return events
+                .takeUntilOther(cancelSignal(streamId, active))
                 .onErrorResume(error -> Flux.just(new ChatStreamEvent(nextReplayId(streamId), ChatStreamEventType.ERROR, Map.of("message", error.getMessage()))))
                 .doOnNext(event -> handleStreamEvent(streamId, active, event))
                 .doOnCancel(() -> active.cancelled().set(true))
@@ -152,8 +154,18 @@ public class ChatController {
         if (active != null) {
             active.cancelled().set(true);
         }
+        replayBuffer.cancel(streamId);
         modelStreamService.cancel(streamId);
         return ApiResponse.success(Map.of("streamId", streamId, "status", "cancelled"));
+    }
+
+
+    private Flux<Long> cancelSignal(String streamId, ActiveStream active) {
+        return Flux.interval(Duration.ofMillis(250))
+                .filter(ignored -> active.cancelled().get() || replayBuffer.isCancelled(streamId))
+                .next()
+                .doOnNext(ignored -> active.cancelled().set(true))
+                .flux();
     }
 
     private ChatSession session(String sessionId, String fallbackTitle) {

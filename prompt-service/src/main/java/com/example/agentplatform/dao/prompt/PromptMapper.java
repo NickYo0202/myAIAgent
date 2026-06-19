@@ -42,7 +42,7 @@ public interface PromptMapper {
     @Select("SELECT id,scene,name,description,status,active_version_id,create_time,update_time FROM prompt_template WHERE id=#{templateId}")
     Map<String, Object> template(@Param("templateId") String templateId);
 
-    @Select("SELECT id,scene,name,description,status,active_version_id,create_time,update_time FROM prompt_template WHERE scene=#{scene} AND status='ACTIVE' ORDER BY update_time DESC, create_time DESC LIMIT 1")
+    @Select("SELECT id,scene,name,description,status,active_version_id,create_time,update_time FROM prompt_template WHERE scene=#{scene} AND status='ACTIVE' ORDER BY update_time DESC, create_time DESC, id DESC LIMIT 1")
     Map<String, Object> activeTemplateByScene(@Param("scene") String scene);
 
     @Select("SELECT id,scene,name,description,status,active_version_id,create_time,update_time FROM prompt_template WHERE scene=#{scene} LIMIT 1")

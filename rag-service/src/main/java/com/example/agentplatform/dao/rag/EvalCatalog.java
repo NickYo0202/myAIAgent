@@ -1,20 +1,16 @@
 package com.example.agentplatform.dao.rag;
 
-import com.example.agentplatform.controller.rag.*;
-import com.example.agentplatform.service.rag.*;
-import com.example.agentplatform.domain.rag.*;
-import com.example.agentplatform.dao.rag.*;
-import com.example.agentplatform.util.rag.bm25.*;
-import com.example.agentplatform.util.rag.chunk.*;
-import com.example.agentplatform.util.rag.embedding.*;
-import com.example.agentplatform.util.rag.parser.*;
-import com.example.agentplatform.util.rag.redis.*;
-import com.example.agentplatform.util.rag.vector.*;
-
-import org.springframework.web.bind.annotation.*;
+import com.example.agentplatform.domain.rag.RagEvalDataset;
+import com.example.agentplatform.domain.rag.RagEvalQuestion;
+import com.example.agentplatform.domain.rag.RagEvalRun;
+import com.example.agentplatform.domain.rag.RagEvalRunItem;
+import com.example.agentplatform.domain.rag.RagEvaluationResult;
 
 import java.time.Instant;
-import java.util.*;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
 public class EvalCatalog {
     private final RagMysql mysql;
@@ -40,5 +36,31 @@ public class EvalCatalog {
 
     public List<RagEvalQuestion> questions(String datasetId) {
         return mysql.enabled() ? mysql.questions(datasetId) : List.of();
+    }
+
+    public RagEvalRun createRun(String datasetId, String kbId, String name, Map<String, Object> config) {
+        if (!mysql.enabled()) {
+            Instant now = Instant.now();
+            return new RagEvalRun(UUID.randomUUID().toString(), datasetId, kbId, name, "RUNNING", now, now, now, Map.of());
+        }
+        return mysql.createRun(datasetId, kbId, name, config);
+    }
+
+    public void completeRun(String runId, RagEvaluationResult result, List<RagEvalRunItem> items) {
+        if (mysql.enabled()) {
+            mysql.completeRun(runId, result, items == null ? List.of() : items);
+        }
+    }
+
+    public List<RagEvalRun> runs() {
+        return mysql.enabled() ? mysql.runs() : List.of();
+    }
+
+    public Optional<RagEvalRun> run(String runId) {
+        return mysql.enabled() ? mysql.run(runId) : Optional.empty();
+    }
+
+    public List<RagEvalRunItem> runItems(String runId) {
+        return mysql.enabled() ? mysql.runItems(runId) : List.of();
     }
 }

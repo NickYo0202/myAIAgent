@@ -559,3 +559,26 @@ h3 {
     display: grid;
   }
 }
+
+
+.eval-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.8fr) minmax(320px, 1fr);
+  gap: 16px;
+}
+
+.eval-upload-form,
+.eval-datasets,
+.eval-runs,
+.eval-output-panel {
+  min-width: 0;
+}
+
+.eval-output-panel {
+  grid-column: 1 / -1;
+}
+
+.document-item.selected {
+  border-color: #176b78;
+  background: #eef8fa;
+}

@@ -33,11 +33,20 @@ public interface RagMapper {
     @Update("CREATE TABLE IF NOT EXISTS rag_eval_dataset (id VARCHAR(64) PRIMARY KEY, kb_id VARCHAR(64) NOT NULL, name VARCHAR(255), description TEXT, create_time DATETIME)")
     public void createEvalDatasetTable();
 
-    @Update("CREATE TABLE IF NOT EXISTS rag_eval_question (id VARCHAR(64) PRIMARY KEY, dataset_id VARCHAR(64) NOT NULL, question TEXT NOT NULL, expected_doc_id VARCHAR(64), expected_chunk_ids JSON, answer_keywords JSON, create_time DATETIME, INDEX idx_dataset_id(dataset_id))")
+    @Update("CREATE TABLE IF NOT EXISTS rag_eval_question (id VARCHAR(64) PRIMARY KEY, dataset_id VARCHAR(64) NOT NULL, question TEXT NOT NULL, expected_doc_id VARCHAR(64), expected_chunk_ids JSON, answer_keywords JSON, expected_answer TEXT, category VARCHAR(128), create_time DATETIME, INDEX idx_dataset_id(dataset_id))")
     public void createEvalQuestionTable();
+
+    @Update("CREATE TABLE IF NOT EXISTS rag_eval_run (id VARCHAR(64) PRIMARY KEY, dataset_id VARCHAR(64) NOT NULL, kb_id VARCHAR(64) NOT NULL, name VARCHAR(255), status VARCHAR(32) NOT NULL, config JSON, metrics JSON, create_time DATETIME, start_time DATETIME, end_time DATETIME, INDEX idx_dataset_id(dataset_id))")
+    public void createEvalRunTable();
+
+    @Update("CREATE TABLE IF NOT EXISTS rag_eval_run_item (id VARCHAR(64) PRIMARY KEY, run_id VARCHAR(64) NOT NULL, question TEXT NOT NULL, expected_answer TEXT, answer_text MEDIUMTEXT, returned_chunk_ids JSON, hit BOOLEAN, first_rank INT, context_precision DOUBLE, context_recall DOUBLE, answer_relevancy DOUBLE, faithfulness DOUBLE, hallucinated BOOLEAN, refused BOOLEAN, error_message TEXT, create_time DATETIME, INDEX idx_run_id(run_id))")
+    public void createEvalRunItemTable();
 
     @Update("ALTER TABLE knowledge_chunk ADD COLUMN ${column} ${definition}")
     public void addChunkColumnIfMissing(@Param("column") String column, @Param("definition") String definition);
+
+    @Update("ALTER TABLE rag_eval_question ADD COLUMN ${column} ${definition}")
+    public void addEvalQuestionColumnIfMissing(@Param("column") String column, @Param("definition") String definition);
 
     @Select("SELECT document_id,name,content_type,chunk_count,create_time FROM rag_document ORDER BY create_time DESC")
     public List<Map<String, Object>> loadDocuments();
@@ -76,9 +85,9 @@ public interface RagMapper {
 
     @Insert("""
             <script>
-            INSERT INTO rag_eval_question(id,dataset_id,question,expected_doc_id,expected_chunk_ids,answer_keywords,create_time) VALUES
+            INSERT INTO rag_eval_question(id,dataset_id,question,expected_doc_id,expected_chunk_ids,answer_keywords,expected_answer,category,create_time) VALUES
             <foreach collection="questions" item="question" separator=",">
-              (#{question.id}, #{question.datasetId}, #{question.question}, #{question.expectedDocId}, #{question.expectedChunkIdsJson}, #{question.answerKeywordsJson}, #{question.createTime})
+              (#{question.id}, #{question.datasetId}, #{question.question}, #{question.expectedDocId}, #{question.expectedChunkIdsJson}, #{question.answerKeywordsJson}, #{question.expectedAnswer}, #{question.category}, #{question.createTime})
             </foreach>
             </script>
             """)
@@ -87,8 +96,33 @@ public interface RagMapper {
     @Select("SELECT d.id,d.kb_id,d.name,d.description,d.create_time,COUNT(q.id) question_count FROM rag_eval_dataset d LEFT JOIN rag_eval_question q ON d.id=q.dataset_id GROUP BY d.id,d.kb_id,d.name,d.description,d.create_time ORDER BY d.create_time DESC")
     public List<Map<String, Object>> datasets();
 
-    @Select("SELECT question,expected_chunk_ids,answer_keywords FROM rag_eval_question WHERE dataset_id=#{datasetId} ORDER BY create_time ASC")
+    @Select("SELECT question,expected_chunk_ids,answer_keywords,expected_answer,category FROM rag_eval_question WHERE dataset_id=#{datasetId} ORDER BY create_time ASC")
     public List<Map<String, Object>> questions(@Param("datasetId") String datasetId);
+
+    @Insert("INSERT INTO rag_eval_run(id,dataset_id,kb_id,name,status,config,metrics,create_time,start_time,end_time) VALUES(#{id},#{datasetId},#{kbId},#{name},#{status},#{configJson},#{metricsJson},#{createTime},#{startTime},#{endTime})")
+    public void insertRun(RagEvalRunRow run);
+
+    @Insert("""
+            <script>
+            INSERT INTO rag_eval_run_item(id,run_id,question,expected_answer,answer_text,returned_chunk_ids,hit,first_rank,context_precision,context_recall,answer_relevancy,faithfulness,hallucinated,refused,error_message,create_time) VALUES
+            <foreach collection="items" item="item" separator=",">
+              (#{item.id}, #{item.runId}, #{item.question}, #{item.expectedAnswer}, #{item.answer}, #{item.returnedChunkIdsJson}, #{item.hit}, #{item.firstRank}, #{item.contextPrecision}, #{item.contextRecall}, #{item.answerRelevancy}, #{item.faithfulness}, #{item.hallucinated}, #{item.refused}, #{item.errorMessage}, #{item.createTime})
+            </foreach>
+            </script>
+            """)
+    public void insertRunItems(@Param("items") List<RagEvalRunItemRow> items);
+
+    @Update("UPDATE rag_eval_run SET status=#{status}, metrics=#{metricsJson}, end_time=#{endTime} WHERE id=#{id}")
+    public void updateRunResult(@Param("id") String id, @Param("status") String status, @Param("metricsJson") String metricsJson, @Param("endTime") Timestamp endTime);
+
+    @Select("SELECT id,dataset_id,kb_id,name,status,metrics,create_time,start_time,end_time FROM rag_eval_run ORDER BY create_time DESC")
+    public List<Map<String, Object>> runs();
+
+    @Select("SELECT id,dataset_id,kb_id,name,status,metrics,create_time,start_time,end_time FROM rag_eval_run WHERE id=#{runId}")
+    public Map<String, Object> run(@Param("runId") String runId);
+
+    @Select("SELECT id,run_id,question,expected_answer,answer_text,returned_chunk_ids,hit,first_rank,context_precision,context_recall,answer_relevancy,faithfulness,hallucinated,refused,error_message FROM rag_eval_run_item WHERE run_id=#{runId} ORDER BY create_time ASC")
+    public List<Map<String, Object>> runItems(@Param("runId") String runId);
 }
 
 record RagDocumentRow(String documentId, String name, String contentType, int chunkCount, Timestamp createTime) {
@@ -100,5 +134,11 @@ record RagChunkRow(String id, String kbId, String docId, int chunkIndex, String 
 record RagEvalDatasetRow(String id, String kbId, String name, String description, Timestamp createTime) {
 }
 
-record RagEvalQuestionRow(String id, String datasetId, String question, String expectedDocId, String expectedChunkIdsJson, String answerKeywordsJson, Timestamp createTime) {
+record RagEvalQuestionRow(String id, String datasetId, String question, String expectedDocId, String expectedChunkIdsJson, String answerKeywordsJson, String expectedAnswer, String category, Timestamp createTime) {
+}
+
+record RagEvalRunRow(String id, String datasetId, String kbId, String name, String status, String configJson, String metricsJson, Timestamp createTime, Timestamp startTime, Timestamp endTime) {
+}
+
+record RagEvalRunItemRow(String id, String runId, String question, String expectedAnswer, String answer, String returnedChunkIdsJson, boolean hit, int firstRank, double contextPrecision, double contextRecall, double answerRelevancy, double faithfulness, boolean hallucinated, boolean refused, String errorMessage, Timestamp createTime) {
 }

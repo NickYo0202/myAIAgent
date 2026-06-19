@@ -1,19 +1,9 @@
 package com.example.agentplatform.domain.rag;
 
-import com.example.agentplatform.controller.rag.*;
-import com.example.agentplatform.service.rag.*;
-import com.example.agentplatform.domain.rag.*;
-import com.example.agentplatform.dao.rag.*;
-import com.example.agentplatform.util.rag.bm25.*;
-import com.example.agentplatform.util.rag.chunk.*;
-import com.example.agentplatform.util.rag.embedding.*;
-import com.example.agentplatform.util.rag.parser.*;
-import com.example.agentplatform.util.rag.redis.*;
-import com.example.agentplatform.util.rag.vector.*;
+import java.util.List;
 
-import org.springframework.web.bind.annotation.*;
-
-import java.util.*;
-
-public record RagEvalQuestion(String question, List<String> expectedChunkIds, List<String> answerKeywords) {
+public record RagEvalQuestion(String question, List<String> expectedChunkIds, List<String> answerKeywords, String expectedAnswer, String category) {
+    public RagEvalQuestion(String question, List<String> expectedChunkIds, List<String> answerKeywords) {
+        this(question, expectedChunkIds, answerKeywords, "", "");
+    }
 }

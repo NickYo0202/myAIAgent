@@ -115,6 +115,9 @@ public interface RagMapper {
     @Update("UPDATE rag_eval_run SET status=#{status}, metrics=#{metricsJson}, end_time=#{endTime} WHERE id=#{id}")
     public void updateRunResult(@Param("id") String id, @Param("status") String status, @Param("metricsJson") String metricsJson, @Param("endTime") Timestamp endTime);
 
+    @Update("UPDATE rag_eval_run SET status='FAILED', metrics=#{metricsJson}, end_time=#{endTime} WHERE id=#{id}")
+    public void failRun(@Param("id") String id, @Param("metricsJson") String metricsJson, @Param("endTime") Timestamp endTime);
+
     @Select("SELECT id,dataset_id,kb_id,name,status,metrics,create_time,start_time,end_time FROM rag_eval_run ORDER BY create_time DESC")
     public List<Map<String, Object>> runs();
 

@@ -14,6 +14,7 @@ public class RagEvaluationScorer {
         Set<String> expected = new HashSet<>(question.expectedChunkIds() == null ? List.of() : question.expectedChunkIds());
         int matched = 0;
         int firstRank = 0;
+        int keywordRank = 0;
         for (int i = 0; i < hits.size(); i++) {
             if (expected.contains(hits.get(i).chunkId())) {
                 matched++;
@@ -21,9 +22,17 @@ public class RagEvaluationScorer {
                     firstRank = i + 1;
                 }
             }
+            ChunkHit currentHit = hits.get(i);
+            if (keywordRank == 0 && question.answerKeywords() != null
+                    && question.answerKeywords().stream().anyMatch(keyword -> currentHit.content().contains(keyword))) {
+                keywordRank = i + 1;
+            }
         }
         boolean keywordHit = expected.isEmpty() && question.answerKeywords() != null && !question.answerKeywords().isEmpty()
                 && hits.stream().anyMatch(hit -> question.answerKeywords().stream().anyMatch(keyword -> hit.content().contains(keyword)));
+        if (firstRank == 0 && keywordHit) {
+            firstRank = keywordRank == 0 ? 1 : keywordRank;
+        }
         boolean hit = matched > 0 || keywordHit;
         double contextRecall = expected.isEmpty() ? (keywordHit ? 1.0 : 0.0) : (double) matched / expected.size();
         double contextPrecision = expected.isEmpty() ? (keywordHit ? 1.0 : 0.0) : (hits.isEmpty() ? 0.0 : (double) matched / hits.size());

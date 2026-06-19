@@ -35,7 +35,7 @@ public class RagMysql {
     }
 
     static RagMysql fromEnv(RagMapper mapper) {
-        String storage = Optional.ofNullable(System.getenv("RAG_STORAGE")).orElse("json").trim();
+        String storage = Optional.ofNullable(System.getenv("RAG_STORAGE")).orElse("mysql").trim();
         boolean enabled = "mysql".equalsIgnoreCase(storage) && mapper != null;
         return new RagMysql(enabled, mapper);
     }
@@ -236,6 +236,14 @@ public class RagMysql {
         }
     }
 
+    public void failRun(String runId, String errorMessage) {
+        try {
+            mapper.failRun(runId, writeJson(Map.of("error", errorMessage == null ? "" : errorMessage)), Timestamp.from(Instant.now()));
+        } catch (Exception exception) {
+            throw new IllegalStateException("标记 RAG 评测运行失败状态失败：" + exception.getMessage(), exception);
+        }
+    }
+
     public List<RagEvalRun> runs() {
         try {
             return mapper.runs().stream().map(this::toRun).toList();
@@ -329,17 +337,26 @@ public class RagMysql {
     private void addChunkColumnIfMissing(String column, String definition) {
         try {
             mapper.addChunkColumnIfMissing(column, definition);
-        } catch (Exception ignored) {
-            // Column already exists.
+        } catch (Exception exception) {
+            if (!isDuplicateColumn(exception)) {
+                throw exception;
+            }
         }
     }
 
     private void addEvalQuestionColumnIfMissing(String column, String definition) {
         try {
             mapper.addEvalQuestionColumnIfMissing(column, definition);
-        } catch (Exception ignored) {
-            // Column already exists.
+        } catch (Exception exception) {
+            if (!isDuplicateColumn(exception)) {
+                throw exception;
+            }
         }
+    }
+
+    private boolean isDuplicateColumn(Exception exception) {
+        String message = exception.getMessage() == null ? "" : exception.getMessage().toLowerCase(Locale.ROOT);
+        return message.contains("duplicate column") || message.contains("duplicate column name");
     }
 
     private String writeJson(Object value) {

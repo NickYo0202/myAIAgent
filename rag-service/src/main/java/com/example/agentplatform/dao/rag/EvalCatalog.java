@@ -52,6 +52,12 @@ public class EvalCatalog {
         }
     }
 
+    public void failRun(String runId, String errorMessage) {
+        if (mysql.enabled()) {
+            mysql.failRun(runId, errorMessage);
+        }
+    }
+
     public List<RagEvalRun> runs() {
         return mysql.enabled() ? mysql.runs() : List.of();
     }

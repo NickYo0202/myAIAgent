@@ -165,35 +165,40 @@ public class KnowledgeBase {
                 "finalTopK", positiveOrDefault(request.finalTopK(), 5)
         );
         RagEvalRun run = evalCatalog.createRun(datasetId, kbId, blankToDefault(request.name(), "RAG 评测运行"), config);
-        List<RagEvalQuestion> questions = evalCatalog.questions(datasetId);
-        RagEvaluationRequest evaluationRequest = new RagEvaluationRequest(kbId, datasetId, request.vectorTopN(), request.keywordTopN(), request.finalTopK(), questions);
-        RagEvaluationResult result = evaluate(evaluationRequest);
-        List<RagEvalRunItem> runItems = new ArrayList<>();
-        for (RagEvaluationItem item : result.items()) {
-            RagEvalQuestion question = questions.stream()
-                    .filter(candidate -> candidate.question().equals(item.question()))
-                    .findFirst()
-                    .orElse(new RagEvalQuestion(item.question(), List.of(), List.of()));
-            List<ChunkHit> hits = retrieve(new RetrieveRequest(null, kbId, null, item.question(), item.question(), request.vectorTopN(), request.keywordTopN(), request.finalTopK()));
-            runItems.add(new RagEvalRunItem(
-                    UUID.randomUUID().toString(),
-                    run.runId(),
-                    item.question(),
-                    question.expectedAnswer(),
-                    evaluationAnswer(question, hits),
-                    item.returnedChunkIds(),
-                    item.hit(),
-                    item.firstRank(),
-                    item.contextPrecision(),
-                    item.contextRecall(),
-                    item.answerRelevancy(),
-                    item.faithfulness(),
-                    item.hallucinated(),
-                    item.refused(),
-                    ""
-            ));
+        try {
+            List<RagEvalQuestion> questions = evalCatalog.questions(datasetId);
+            RagEvaluationRequest evaluationRequest = new RagEvaluationRequest(kbId, datasetId, request.vectorTopN(), request.keywordTopN(), request.finalTopK(), questions);
+            RagEvaluationResult result = evaluate(evaluationRequest);
+            List<RagEvalRunItem> runItems = new ArrayList<>();
+            for (RagEvaluationItem item : result.items()) {
+                RagEvalQuestion question = questions.stream()
+                        .filter(candidate -> candidate.question().equals(item.question()))
+                        .findFirst()
+                        .orElse(new RagEvalQuestion(item.question(), List.of(), List.of()));
+                List<ChunkHit> hits = retrieve(new RetrieveRequest(null, kbId, null, item.question(), item.question(), request.vectorTopN(), request.keywordTopN(), request.finalTopK()));
+                runItems.add(new RagEvalRunItem(
+                        UUID.randomUUID().toString(),
+                        run.runId(),
+                        item.question(),
+                        question.expectedAnswer(),
+                        evaluationAnswer(question, hits),
+                        item.returnedChunkIds(),
+                        item.hit(),
+                        item.firstRank(),
+                        item.contextPrecision(),
+                        item.contextRecall(),
+                        item.answerRelevancy(),
+                        item.faithfulness(),
+                        item.hallucinated(),
+                        item.refused(),
+                        ""
+                ));
+            }
+            evalCatalog.completeRun(run.runId(), result, runItems);
+        } catch (RuntimeException exception) {
+            evalCatalog.failRun(run.runId(), exception.getMessage());
+            throw exception;
         }
-        evalCatalog.completeRun(run.runId(), result, runItems);
         return evalCatalog.run(run.runId()).orElse(run);
     }
 
@@ -230,11 +235,8 @@ public class KnowledgeBase {
         if (hits.isEmpty()) {
             return "不知道，知识库中没有检索到相关依据。";
         }
-        String expectedAnswer = question.expectedAnswer() == null ? "" : question.expectedAnswer().trim();
-        if (!expectedAnswer.isBlank()) {
-            return expectedAnswer;
-        }
-        return hits.stream().limit(2).map(ChunkHit::content).reduce("", (left, right) -> left.isBlank() ? right : left + "\n" + right);
+        List<KnowledgeChunk> sources = hits.stream().map(ChunkHit::toKnowledgeChunk).toList();
+        return new RagAnswerGenerator("extractive").generate(question.question(), sources);
     }
 
     public RagEvalDataset createDataset(RagEvalDatasetCreateRequest request) {

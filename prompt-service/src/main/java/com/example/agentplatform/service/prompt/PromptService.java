@@ -77,7 +77,7 @@ public class PromptService {
     }
 
     public PromptTemplate activate(String templateId, String versionId) {
-        if (mapper.template(templateId) == null || mapper.version(versionId) == null) {
+        if (mapper.template(templateId) == null || mapper.versionOfTemplate(templateId, versionId) == null) {
             throw new IllegalArgumentException("Prompt 模板或版本不存在。");
         }
         mapper.activateVersion(templateId, versionId, Timestamp.from(Instant.now()));
@@ -117,7 +117,7 @@ public class PromptService {
     }
 
     private void seedDefault(String scene, String name, String content) {
-        if (mapper.activeTemplateByScene(scene) != null) {
+        if (mapper.templateByScene(scene) != null) {
             return;
         }
         create(new PromptTemplateCreateRequest(scene, name, "系统默认模板", content, List.of()));

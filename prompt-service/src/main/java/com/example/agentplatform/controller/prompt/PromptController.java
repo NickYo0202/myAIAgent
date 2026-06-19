@@ -6,6 +6,7 @@ import com.example.agentplatform.domain.prompt.PromptTemplate;
 import com.example.agentplatform.domain.prompt.PromptTemplateVersion;
 import com.example.agentplatform.service.prompt.PromptService;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -62,5 +63,15 @@ public class PromptController {
     @GetMapping("/call-logs")
     public ApiResponse<List<PromptCallLog>> callLogs(@RequestParam(value = "templateId", required = false) String templateId) {
         return ApiResponse.success(promptService.callLogs(templateId));
+    }
+
+    @ExceptionHandler({IllegalArgumentException.class, IllegalStateException.class})
+    public ApiResponse<Void> badRequest(RuntimeException exception) {
+        return ApiResponse.failure(exception.getMessage());
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ApiResponse<Void> error(Exception exception) {
+        return ApiResponse.failure("Prompt 服务处理失败：" + exception.getMessage());
     }
 }

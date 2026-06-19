@@ -12,7 +12,7 @@ import java.util.Map;
 
 @Mapper
 public interface PromptMapper {
-    @Update("CREATE TABLE IF NOT EXISTS prompt_template (id VARCHAR(64) PRIMARY KEY, scene VARCHAR(128) NOT NULL, name VARCHAR(255) NOT NULL, description TEXT, status VARCHAR(32) NOT NULL, active_version_id VARCHAR(64), create_time DATETIME NOT NULL, update_time DATETIME NOT NULL, UNIQUE KEY uk_scene(scene))")
+    @Update("CREATE TABLE IF NOT EXISTS prompt_template (id VARCHAR(64) PRIMARY KEY, scene VARCHAR(128) NOT NULL, name VARCHAR(255) NOT NULL, description TEXT, status VARCHAR(32) NOT NULL, active_version_id VARCHAR(64), create_time DATETIME NOT NULL, update_time DATETIME NOT NULL, INDEX idx_scene(scene))")
     void createTemplateTable();
 
     @Update("CREATE TABLE IF NOT EXISTS prompt_template_version (id VARCHAR(64) PRIMARY KEY, template_id VARCHAR(64) NOT NULL, version_no INT NOT NULL, content MEDIUMTEXT NOT NULL, variables JSON, status VARCHAR(32) NOT NULL, create_time DATETIME NOT NULL, INDEX idx_template_id(template_id))")
@@ -42,11 +42,17 @@ public interface PromptMapper {
     @Select("SELECT id,scene,name,description,status,active_version_id,create_time,update_time FROM prompt_template WHERE scene=#{scene} AND status='ACTIVE' LIMIT 1")
     Map<String, Object> activeTemplateByScene(@Param("scene") String scene);
 
+    @Select("SELECT id,scene,name,description,status,active_version_id,create_time,update_time FROM prompt_template WHERE scene=#{scene} LIMIT 1")
+    Map<String, Object> templateByScene(@Param("scene") String scene);
+
     @Select("SELECT id,template_id,version_no,content,variables,status,create_time FROM prompt_template_version WHERE template_id=#{templateId} ORDER BY version_no DESC")
     List<Map<String, Object>> versions(@Param("templateId") String templateId);
 
     @Select("SELECT id,template_id,version_no,content,variables,status,create_time FROM prompt_template_version WHERE id=#{versionId}")
     Map<String, Object> version(@Param("versionId") String versionId);
+
+    @Select("SELECT id,template_id,version_no,content,variables,status,create_time FROM prompt_template_version WHERE id=#{versionId} AND template_id=#{templateId}")
+    Map<String, Object> versionOfTemplate(@Param("templateId") String templateId, @Param("versionId") String versionId);
 
     @Select("SELECT COALESCE(MAX(version_no),0) FROM prompt_template_version WHERE template_id=#{templateId}")
     int maxVersionNo(@Param("templateId") String templateId);

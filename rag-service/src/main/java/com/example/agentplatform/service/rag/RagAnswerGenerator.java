@@ -41,11 +41,16 @@ public class RagAnswerGenerator {
     private final String qwenApiKey = env("QWEN_API_KEY");
     private final String qwenBaseUrl = envOrDefault("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1");
     private final String qwenModel = envOrDefault("QWEN_MODEL", "qwen3.6-plus");
-    private final String promptServiceBaseUrl = env("PROMPT_SERVICE_BASE_URL");
+    private final String promptServiceBaseUrl;
     private final String answerMode;
 
     public RagAnswerGenerator(String answerMode) {
+        this(answerMode, envValue("PROMPT_SERVICE_BASE_URL"));
+    }
+
+    public RagAnswerGenerator(String answerMode, String promptServiceBaseUrl) {
         this.answerMode = answerMode == null || answerMode.isBlank() ? "llm" : answerMode.trim();
+        this.promptServiceBaseUrl = promptServiceBaseUrl == null ? "" : promptServiceBaseUrl.trim();
     }
 
     public String generate(String question, List<KnowledgeChunk> sources) {
@@ -371,11 +376,15 @@ public class RagAnswerGenerator {
     }
 
     private String env(String name) {
-        return Optional.ofNullable(System.getenv(name)).orElse("").trim();
+        return envValue(name);
     }
 
     private String envOrDefault(String name, String fallback) {
         String value = env(name);
         return value.isBlank() ? fallback : value;
+    }
+
+    private static String envValue(String name) {
+        return Optional.ofNullable(System.getenv(name)).orElse("").trim();
     }
 }

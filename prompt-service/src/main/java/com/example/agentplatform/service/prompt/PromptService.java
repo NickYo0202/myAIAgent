@@ -73,7 +73,7 @@ public class PromptService {
         }
         int nextVersion = mapper.maxVersionNo(templateId) + 1;
         String versionId = UUID.randomUUID().toString();
-        mapper.insertVersion(new com.example.agentplatform.dao.prompt.PromptVersionRow(versionId, templateId, nextVersion, content, writeJson(request.variables()), "ACTIVE", Timestamp.from(Instant.now())));
+        mapper.insertVersion(new com.example.agentplatform.dao.prompt.PromptVersionRow(versionId, templateId, nextVersion, content, writeJson(request.variables()), "INACTIVE", Timestamp.from(Instant.now())));
         return toVersion(mapper.version(versionId));
     }
 
@@ -82,6 +82,7 @@ public class PromptService {
             throw new IllegalArgumentException("Prompt 模板或版本不存在。");
         }
         mapper.activateVersion(templateId, versionId, Timestamp.from(Instant.now()));
+        mapper.markActiveVersion(templateId, versionId);
         return detail(templateId).template();
     }
 
@@ -105,6 +106,12 @@ public class PromptService {
         } finally {
             log(template.templateId(), version.versionId(), template.scene(), request.variables(), rendered, request.caller(), success, System.currentTimeMillis() - start);
         }
+    }
+
+    public PromptRenderResponse renderPreview(PromptRenderRequest request) {
+        PromptTemplate template = resolveTemplate(request.templateId(), blank(request.scene()));
+        PromptTemplateVersion version = toVersion(mapper.version(template.activeVersionId()));
+        return new PromptRenderResponse(template.templateId(), version.versionId(), template.scene(), renderer.render(version.content(), request.variables()));
     }
 
     public List<PromptTemplateVersion> versions(String templateId) {

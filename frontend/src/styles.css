@@ -245,8 +245,22 @@ button {
   gap: 16px;
 }
 
+.prompt-version-form {
+  grid-column: 2;
+}
+
 .prompt-detail-panel {
   grid-column: 1 / -1;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.button-row button {
+  min-width: 112px;
 }
 
 .document-item.selected {
@@ -552,6 +566,7 @@ h3 {
   .split,
   .knowledge-layout,
   .memory-layout,
+  .prompt-layout,
   .grid-form,
   .composer {
     grid-template-columns: 1fr;
@@ -565,7 +580,9 @@ h3 {
   .memory-search-form,
   .memory-settings,
   .memory-list-panel,
-  .memory-result-panel {
+  .memory-result-panel,
+  .prompt-version-form,
+  .prompt-detail-panel {
     grid-column: auto;
     grid-row: auto;
   }

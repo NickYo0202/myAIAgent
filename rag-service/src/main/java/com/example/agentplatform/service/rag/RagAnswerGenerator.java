@@ -57,7 +57,7 @@ public class RagAnswerGenerator {
         if (!"llm".equalsIgnoreCase(answerMode)) {
             return fallbackAnswer(question, sources);
         }
-        String prompt = buildPrompt(question, sources);
+        String prompt = ragPrompt(question, sources);
         if (!deepSeekApiKey.isBlank()) {
             Optional<String> answer = callChatCompletion(deepSeekBaseUrl, deepSeekApiKey, deepSeekModel, prompt);
             if (answer.isPresent()) {
@@ -73,7 +73,7 @@ public class RagAnswerGenerator {
         return fallbackAnswer(question, sources);
     }
 
-    private String buildPrompt(String question, List<KnowledgeChunk> sources) {
+    String ragPrompt(String question, List<KnowledgeChunk> sources) {
         Optional<String> managedPrompt = renderManagedPrompt(question, sources);
         if (managedPrompt.isPresent()) {
             return managedPrompt.get();

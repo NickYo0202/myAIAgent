@@ -258,6 +258,7 @@ document.querySelectorAll(".nav").forEach((button) => {
 
 const promptList = document.querySelector("#prompt-list");
 const promptOutput = document.querySelector("#prompt-output");
+const promptVersionContent = document.querySelector("#prompt-version-content");
 let selectedPromptId = null;
 
 function renderPrompts(templates = []) {
@@ -287,8 +288,7 @@ async function showPromptDetail(templateId) {
     requestJson(`/api/prompts/templates/${encodeURIComponent(templateId)}`, {headers: {}}),
     requestJson(`/api/prompts/call-logs?templateId=${encodeURIComponent(templateId)}`, {headers: {}}),
   ]);
-  const activeVersion = detail.versions.find((version) => version.versionId === detail.template.activeVersionId) || detail.versions[0];
-  const rendered = await requestJson("/api/prompts/render", {
+  const rendered = await requestJson("/api/prompts/render-preview", {
     method: "POST",
     body: JSON.stringify({
       templateId,
@@ -299,10 +299,15 @@ async function showPromptDetail(templateId) {
   promptOutput.innerHTML = `
     <div class="answer-content">${escapeHtml(rendered.renderedPrompt)}</div>
     <div class="source-list">
-      <article class="source-item">
-        <strong>当前版本 #${activeVersion?.versionNo || "-"}</strong>
-        <p>${escapeHtml(activeVersion?.content || "")}</p>
-      </article>
+      ${detail.versions.map((version) => `
+        <article class="source-item version-item">
+          <div class="section-head">
+            <strong>${version.versionId === detail.template.activeVersionId ? "当前版本" : "历史版本"} #${version.versionNo}</strong>
+            ${version.versionId === detail.template.activeVersionId ? "<span>ACTIVE</span>" : `<button class="secondary-button" type="button" data-activate-version="${escapeHtml(version.versionId)}">启用/回滚</button>`}
+          </div>
+          <p>${escapeHtml(version.content || "")}</p>
+        </article>
+      `).join("")}
       ${logs.map((log) => `
         <article class="source-item">
           <strong>${escapeHtml(log.caller || "unknown")}</strong>
@@ -351,6 +356,64 @@ document.querySelector("#prompt-form").addEventListener("submit", async (event) 
     setStatus("已保存", "ok");
   } catch (error) {
     promptOutput.textContent = `保存失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+});
+
+document.querySelector("#prompt-version-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!selectedPromptId) {
+    promptOutput.textContent = "请先选择一个 Prompt 模板。";
+    return;
+  }
+  setStatus("新增版本中", "busy");
+  try {
+    await requestJson(`/api/prompts/templates/${encodeURIComponent(selectedPromptId)}/versions`, {
+      method: "POST",
+      body: JSON.stringify({
+        content: promptVersionContent.value,
+        variables: ["question", "sources"],
+      }),
+    });
+    await showPromptDetail(selectedPromptId);
+    setStatus("已新增版本", "ok");
+  } catch (error) {
+    promptOutput.textContent = `新增版本失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+});
+
+async function updatePromptEnabled(enabled) {
+  if (!selectedPromptId) {
+    promptOutput.textContent = "请先选择一个 Prompt 模板。";
+    return;
+  }
+  setStatus(enabled ? "启用中" : "禁用中", "busy");
+  try {
+    await requestJson(`/api/prompts/templates/${encodeURIComponent(selectedPromptId)}/${enabled ? "enable" : "disable"}`, {method: "POST"});
+    await loadPrompts();
+    await showPromptDetail(selectedPromptId);
+    setStatus(enabled ? "已启用" : "已禁用", "ok");
+  } catch (error) {
+    promptOutput.textContent = `${enabled ? "启用" : "禁用"}失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+}
+
+document.querySelector("#enable-prompt").addEventListener("click", () => updatePromptEnabled(true));
+document.querySelector("#disable-prompt").addEventListener("click", () => updatePromptEnabled(false));
+
+promptOutput.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-activate-version]");
+  if (!button || !selectedPromptId) return;
+  setStatus("切换版本中", "busy");
+  try {
+    await requestJson(`/api/prompts/templates/${encodeURIComponent(selectedPromptId)}/versions/${encodeURIComponent(button.dataset.activateVersion)}/rollback`, {method: "POST"});
+    await loadPrompts();
+    await showPromptDetail(selectedPromptId);
+    setStatus("已切换版本", "ok");
+  } catch (error) {
+    promptOutput.textContent = `切换版本失败：${error.message}`;
     setStatus("失败", "error");
   }
 });

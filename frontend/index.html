@@ -106,6 +106,20 @@
               <div id="prompt-list" class="document-list"></div>
             </section>
 
+            <form id="prompt-version-form" class="tool-form prompt-version-form">
+              <label>
+                新版本内容
+                <textarea id="prompt-version-content">问题：{{question}}
+资料：
+{{sources}}</textarea>
+              </label>
+              <div class="button-row">
+                <button type="submit">新增版本</button>
+                <button id="enable-prompt" class="secondary-button" type="button">启用模板</button>
+                <button id="disable-prompt" class="secondary-button" type="button">禁用模板</button>
+              </div>
+            </form>
+
             <section class="prompt-detail-panel">
               <h3>渲染预览 / 调用日志</h3>
               <div id="prompt-output" class="answer-box">选择模板后查看版本和日志。</div>

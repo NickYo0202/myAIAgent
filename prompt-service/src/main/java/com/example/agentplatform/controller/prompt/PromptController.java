@@ -50,6 +50,26 @@ public class PromptController {
         return ApiResponse.success(promptService.activate(templateId, versionId));
     }
 
+    @PostMapping("/templates/{templateId}/versions/{versionId}/activate")
+    public ApiResponse<PromptTemplate> activateVersion(@PathVariable String templateId, @PathVariable String versionId) {
+        return ApiResponse.success(promptService.activate(templateId, versionId));
+    }
+
+    @PostMapping("/templates/{templateId}/versions/{versionId}/rollback")
+    public ApiResponse<PromptTemplate> rollbackVersion(@PathVariable String templateId, @PathVariable String versionId) {
+        return ApiResponse.success(promptService.activate(templateId, versionId));
+    }
+
+    @PostMapping("/templates/{templateId}/enable")
+    public ApiResponse<PromptTemplate> enable(@PathVariable String templateId) {
+        return ApiResponse.success(promptService.updateStatus(templateId, "ACTIVE"));
+    }
+
+    @PostMapping("/templates/{templateId}/disable")
+    public ApiResponse<PromptTemplate> disable(@PathVariable String templateId) {
+        return ApiResponse.success(promptService.updateStatus(templateId, "DISABLED"));
+    }
+
     @PostMapping("/templates/{templateId}/status")
     public ApiResponse<PromptTemplate> status(@PathVariable String templateId, @RequestParam String status) {
         return ApiResponse.success(promptService.updateStatus(templateId, status));
@@ -58,6 +78,11 @@ public class PromptController {
     @PostMapping("/render")
     public ApiResponse<PromptRenderResponse> render(@RequestBody PromptRenderRequest request) {
         return ApiResponse.success(promptService.render(request));
+    }
+
+    @PostMapping("/render-preview")
+    public ApiResponse<PromptRenderResponse> renderPreview(@RequestBody PromptRenderRequest request) {
+        return ApiResponse.success(promptService.renderPreview(request));
     }
 
     @GetMapping("/call-logs")

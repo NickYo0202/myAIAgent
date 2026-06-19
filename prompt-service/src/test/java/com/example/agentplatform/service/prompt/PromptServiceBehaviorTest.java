@@ -61,6 +61,11 @@ class PromptServiceBehaviorTest {
             versions.put(row.id(), map);
         }
         public void activateVersion(String templateId, String versionId, Timestamp updateTime) { templates.get(templateId).put("active_version_id", versionId); }
+        public void markActiveVersion(String templateId, String versionId) {
+            versions.values().stream()
+                    .filter(version -> templateId.equals(version.get("template_id")))
+                    .forEach(version -> version.put("status", versionId.equals(version.get("id")) ? "ACTIVE" : "INACTIVE"));
+        }
         public void updateTemplateStatus(String templateId, String status, Timestamp updateTime) { templates.get(templateId).put("status", status); }
         public List<Map<String, Object>> templates(String scene) { return templates.values().stream().filter(t -> scene == null || scene.isBlank() || scene.equals(t.get("scene"))).toList(); }
         public Map<String, Object> template(String templateId) { return templates.get(templateId); }

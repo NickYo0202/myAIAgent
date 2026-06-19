@@ -78,6 +78,18 @@ class RagCoreTest {
     }
 
     @Test
+    void promptServiceFailureFallsBackToHardcodedRagPrompt() {
+        KnowledgeChunk source = chunk("c1", "项目经历", "Nova-Market 负责商品检索和知识库问答");
+        RagAnswerGenerator generator = new RagAnswerGenerator("llm", "http://127.0.0.1:1/api/prompts");
+
+        String prompt = generator.ragPrompt("Nova-Market 是什么？", List.of(source));
+
+        assertTrue(prompt.contains("你是企业知识库 RAG 助手"));
+        assertTrue(prompt.contains("Nova-Market 是什么？"));
+        assertTrue(prompt.contains("[resume.md:1] Nova-Market"));
+    }
+
+    @Test
     void cachedEmbeddingModelReadsAndWritesThroughCache() {
         CountingEmbeddingModel delegate = new CountingEmbeddingModel();
         InMemoryRagRedisCache cache = new InMemoryRagRedisCache();

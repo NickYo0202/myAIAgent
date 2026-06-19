@@ -33,6 +33,9 @@ public interface PromptMapper {
     @Update("UPDATE prompt_template SET active_version_id=#{versionId},update_time=#{updateTime} WHERE id=#{templateId}")
     void activateVersion(@Param("templateId") String templateId, @Param("versionId") String versionId, @Param("updateTime") Timestamp updateTime);
 
+    @Update("UPDATE prompt_template_version SET status = CASE WHEN id=#{versionId} THEN 'ACTIVE' ELSE 'INACTIVE' END WHERE template_id=#{templateId}")
+    void markActiveVersion(@Param("templateId") String templateId, @Param("versionId") String versionId);
+
     @Update("UPDATE prompt_template SET status=#{status},update_time=#{updateTime} WHERE id=#{templateId}")
     void updateTemplateStatus(@Param("templateId") String templateId, @Param("status") String status, @Param("updateTime") Timestamp updateTime);
 

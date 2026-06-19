@@ -47,6 +47,7 @@ class PromptServiceBehaviorTest {
         public void createTemplateTable() {}
         public void createVersionTable() {}
         public void createCallLogTable() {}
+        public void dropSceneUniqueIndexIfExists() {}
         public void insertTemplate(com.example.agentplatform.dao.prompt.PromptTemplateRow row) {
             Map<String, Object> map = new HashMap<>();
             map.put("id", row.id()); map.put("scene", row.scene()); map.put("name", row.name()); map.put("description", row.description());

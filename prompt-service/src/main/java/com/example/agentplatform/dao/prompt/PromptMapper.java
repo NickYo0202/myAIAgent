@@ -21,6 +21,9 @@ public interface PromptMapper {
     @Update("CREATE TABLE IF NOT EXISTS prompt_call_log (id VARCHAR(64) PRIMARY KEY, template_id VARCHAR(64), version_id VARCHAR(64), scene VARCHAR(128), variables_json JSON, rendered_prompt MEDIUMTEXT, caller VARCHAR(128), success BOOLEAN, latency_ms BIGINT, create_time DATETIME NOT NULL, INDEX idx_scene(scene), INDEX idx_template_id(template_id))")
     void createCallLogTable();
 
+    @Update("ALTER TABLE prompt_template DROP INDEX uk_scene")
+    void dropSceneUniqueIndexIfExists();
+
     @Insert("INSERT INTO prompt_template(id,scene,name,description,status,active_version_id,create_time,update_time) VALUES(#{id},#{scene},#{name},#{description},#{status},#{activeVersionId},#{createTime},#{updateTime})")
     void insertTemplate(PromptTemplateRow row);
 
@@ -39,7 +42,7 @@ public interface PromptMapper {
     @Select("SELECT id,scene,name,description,status,active_version_id,create_time,update_time FROM prompt_template WHERE id=#{templateId}")
     Map<String, Object> template(@Param("templateId") String templateId);
 
-    @Select("SELECT id,scene,name,description,status,active_version_id,create_time,update_time FROM prompt_template WHERE scene=#{scene} AND status='ACTIVE' LIMIT 1")
+    @Select("SELECT id,scene,name,description,status,active_version_id,create_time,update_time FROM prompt_template WHERE scene=#{scene} AND status='ACTIVE' ORDER BY update_time DESC, create_time DESC LIMIT 1")
     Map<String, Object> activeTemplateByScene(@Param("scene") String scene);
 
     @Select("SELECT id,scene,name,description,status,active_version_id,create_time,update_time FROM prompt_template WHERE scene=#{scene} LIMIT 1")

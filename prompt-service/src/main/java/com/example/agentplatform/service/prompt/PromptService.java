@@ -36,6 +36,7 @@ public class PromptService {
         mapper.createTemplateTable();
         mapper.createVersionTable();
         mapper.createCallLogTable();
+        dropLegacySceneUniqueIndex();
         seedDefault("rag_answer", "RAG 问答 Prompt", "只能基于给定资料回答；资料不足时说明不知道。\n\n问题：{{question}}\n\n资料：\n{{sources}}");
         seedDefault("query_rewrite", "Query Rewrite Prompt", "把用户追问改写成独立问题，保持原意，不添加历史中不存在的实体。\n\n原问题：{{query}}\n历史：{{history}}");
         seedDefault("memory_extract", "长期记忆抽取 Prompt", "从对话中抽取值得长期保存的偏好、事实和项目约束，输出 JSON。\n\n对话：{{conversation}}");
@@ -121,6 +122,17 @@ public class PromptService {
             return;
         }
         create(new PromptTemplateCreateRequest(scene, name, "系统默认模板", content, List.of()));
+    }
+
+    private void dropLegacySceneUniqueIndex() {
+        try {
+            mapper.dropSceneUniqueIndexIfExists();
+        } catch (Exception exception) {
+            String message = exception.getMessage() == null ? "" : exception.getMessage().toLowerCase(java.util.Locale.ROOT);
+            if (!message.contains("check that column/key exists") && !message.contains("can't drop") && !message.contains("doesn't exist")) {
+                throw exception;
+            }
+        }
     }
 
     private PromptTemplate resolveTemplate(String templateId, String scene) {

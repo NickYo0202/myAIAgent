@@ -1,6 +1,7 @@
 const titles = {
   chat: "对话与 Agent 执行台",
   knowledge: "知识库检索",
+  prompt: "Prompt 管理中心",
   memory: "长期记忆管理",
   image: "文生图任务",
 };
@@ -242,12 +243,116 @@ document.querySelectorAll(".nav").forEach((button) => {
         documentList.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(error.message)}</div>`;
       });
     }
+    if (view === "prompt") {
+      loadPrompts().catch((error) => {
+        promptOutput.textContent = `加载失败：${error.message}`;
+      });
+    }
     if (view === "memory") {
       loadMemory().catch((error) => {
         memoryList.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(error.message)}</div>`;
       });
     }
   });
+});
+
+const promptList = document.querySelector("#prompt-list");
+const promptOutput = document.querySelector("#prompt-output");
+let selectedPromptId = null;
+
+function renderPrompts(templates = []) {
+  if (!templates.length) {
+    promptList.innerHTML = '<div class="empty-state">暂无 Prompt 模板</div>';
+    selectedPromptId = null;
+    return;
+  }
+  if (!selectedPromptId) selectedPromptId = templates[0].templateId;
+  promptList.innerHTML = templates.map((template) => `
+    <article class="document-item ${template.templateId === selectedPromptId ? "selected" : ""}" data-prompt-id="${escapeHtml(template.templateId)}">
+      <div class="document-main">
+        <strong>${escapeHtml(template.name)}</strong>
+        <span>${escapeHtml(template.scene)} · ${escapeHtml(template.status)} · ${formatTime(template.updateTime)}</span>
+      </div>
+    </article>
+  `).join("");
+}
+
+async function loadPrompts() {
+  const templates = await requestJson("/api/prompts/templates", {headers: {}});
+  renderPrompts(templates);
+}
+
+async function showPromptDetail(templateId) {
+  const [detail, logs] = await Promise.all([
+    requestJson(`/api/prompts/templates/${encodeURIComponent(templateId)}`, {headers: {}}),
+    requestJson(`/api/prompts/call-logs?templateId=${encodeURIComponent(templateId)}`, {headers: {}}),
+  ]);
+  const activeVersion = detail.versions.find((version) => version.versionId === detail.template.activeVersionId) || detail.versions[0];
+  const rendered = await requestJson("/api/prompts/render", {
+    method: "POST",
+    body: JSON.stringify({
+      templateId,
+      caller: "frontend-preview",
+      variables: {question: "电话是多少？", sources: "电话：13800000000"},
+    }),
+  });
+  promptOutput.innerHTML = `
+    <div class="answer-content">${escapeHtml(rendered.renderedPrompt)}</div>
+    <div class="source-list">
+      <article class="source-item">
+        <strong>当前版本 #${activeVersion?.versionNo || "-"}</strong>
+        <p>${escapeHtml(activeVersion?.content || "")}</p>
+      </article>
+      ${logs.map((log) => `
+        <article class="source-item">
+          <strong>${escapeHtml(log.caller || "unknown")}</strong>
+          <span>${log.success ? "success" : "failed"} · ${log.latencyMs} ms · ${formatTime(log.createTime)}</span>
+        </article>
+      `).join("")}
+    </div>
+  `;
+}
+
+promptList.addEventListener("click", async (event) => {
+  const item = event.target.closest("[data-prompt-id]");
+  if (!item) return;
+  selectedPromptId = item.dataset.promptId;
+  await loadPrompts();
+  await showPromptDetail(selectedPromptId);
+});
+
+document.querySelector("#refresh-prompts").addEventListener("click", async () => {
+  setStatus("刷新中", "busy");
+  try {
+    await loadPrompts();
+    setStatus("完成", "ok");
+  } catch (error) {
+    promptOutput.textContent = `刷新失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+});
+
+document.querySelector("#prompt-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  setStatus("保存中", "busy");
+  try {
+    const template = await requestJson("/api/prompts/templates", {
+      method: "POST",
+      body: JSON.stringify({
+        scene: document.querySelector("#prompt-scene").value,
+        name: document.querySelector("#prompt-name").value.trim(),
+        content: document.querySelector("#prompt-content").value,
+        variables: ["question", "sources"],
+      }),
+    });
+    selectedPromptId = template.templateId;
+    await loadPrompts();
+    await showPromptDetail(selectedPromptId);
+    setStatus("已保存", "ok");
+  } catch (error) {
+    promptOutput.textContent = `保存失败：${error.message}`;
+    setStatus("失败", "error");
+  }
 });
 
 form.addEventListener("submit", async (event) => {

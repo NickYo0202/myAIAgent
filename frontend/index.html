@@ -12,6 +12,7 @@
         <h1>AI Agent 平台</h1>
         <button class="nav active" data-view="chat">对话</button>
         <button class="nav" data-view="knowledge">知识库</button>
+        <button class="nav" data-view="prompt">Prompt</button>
         <button class="nav" data-view="memory">长期记忆</button>
         <button class="nav" data-view="image">文生图</button>
       </aside>
@@ -68,6 +69,46 @@
             <section class="knowledge-answer">
               <h3>知识库回答</h3>
               <div id="knowledge-output" class="answer-box">上传文档后输入问题进行查询。</div>
+            </section>
+          </div>
+        </section>
+
+        <section class="panel" data-panel="prompt">
+          <div class="prompt-layout">
+            <form id="prompt-form" class="tool-form">
+              <label>
+                场景
+                <select id="prompt-scene">
+                  <option value="rag_answer">rag_answer</option>
+                  <option value="query_rewrite">query_rewrite</option>
+                  <option value="memory_extract">memory_extract</option>
+                  <option value="chat_stream_grounded">chat_stream_grounded</option>
+                </select>
+              </label>
+              <label>
+                名称
+                <input id="prompt-name" value="自定义 RAG Prompt" />
+              </label>
+              <label>
+                模板内容
+                <textarea id="prompt-content">问题：{{question}}
+资料：
+{{sources}}</textarea>
+              </label>
+              <button type="submit">创建模板</button>
+            </form>
+
+            <section class="prompt-list-panel">
+              <div class="section-head">
+                <h3>Prompt 模板</h3>
+                <button id="refresh-prompts" class="secondary-button" type="button">刷新</button>
+              </div>
+              <div id="prompt-list" class="document-list"></div>
+            </section>
+
+            <section class="prompt-detail-panel">
+              <h3>渲染预览 / 调用日志</h3>
+              <div id="prompt-output" class="answer-box">选择模板后查看版本和日志。</div>
             </section>
           </div>
         </section>

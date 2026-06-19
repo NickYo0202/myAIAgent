@@ -41,6 +41,7 @@ public class RagAnswerGenerator {
     private final String qwenApiKey = env("QWEN_API_KEY");
     private final String qwenBaseUrl = envOrDefault("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1");
     private final String qwenModel = envOrDefault("QWEN_MODEL", "qwen3.6-plus");
+    private final String promptServiceBaseUrl = env("PROMPT_SERVICE_BASE_URL");
     private final String answerMode;
 
     public RagAnswerGenerator(String answerMode) {
@@ -68,6 +69,10 @@ public class RagAnswerGenerator {
     }
 
     private String buildPrompt(String question, List<KnowledgeChunk> sources) {
+        Optional<String> managedPrompt = renderManagedPrompt(question, sources);
+        if (managedPrompt.isPresent()) {
+            return managedPrompt.get();
+        }
         StringBuilder prompt = new StringBuilder();
         prompt.append("你是企业知识库 RAG 助手。只能基于给定资料回答；如果资料不足，明确说明不足。回答必须包含引用来源，格式如 [source:chunkIndex]。\n\n");
         prompt.append("问题：").append(question).append("\n\n资料：\n");
@@ -76,6 +81,45 @@ public class RagAnswerGenerator {
                     .append(source.content()).append("\n\n");
         }
         return prompt.toString();
+    }
+
+    private Optional<String> renderManagedPrompt(String question, List<KnowledgeChunk> sources) {
+        if (promptServiceBaseUrl.isBlank()) {
+            return Optional.empty();
+        }
+        StringBuilder sourceText = new StringBuilder();
+        for (KnowledgeChunk source : sources) {
+            sourceText.append("[").append(source.source()).append(":").append(source.chunkIndex()).append("] ")
+                    .append(source.content()).append("\n\n");
+        }
+        Map<String, Object> body = Map.of(
+                "scene", "rag_answer",
+                "caller", "rag-service",
+                "variables", Map.of("question", question, "sources", sourceText.toString())
+        );
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(normalizeBaseUrl(promptServiceBaseUrl) + "/render"))
+                    .timeout(Duration.ofSeconds(3))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                    .build();
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                return Optional.empty();
+            }
+            Map<String, Object> payload = objectMapper.readValue(response.body(), new TypeReference<>() {});
+            Object data = payload.get("data");
+            if (data instanceof Map<?, ?> dataMap) {
+                Object renderedPrompt = dataMap.get("renderedPrompt");
+                if (renderedPrompt instanceof String prompt && !prompt.isBlank()) {
+                    return Optional.of(prompt);
+                }
+            }
+        } catch (Exception ignored) {
+            return Optional.empty();
+        }
+        return Optional.empty();
     }
 
     private Optional<String> callChatCompletion(String baseUrl, String apiKey, String model, String prompt) {
@@ -322,7 +366,8 @@ public class RagAnswerGenerator {
     }
 
     private String normalizeBaseUrl(String baseUrl) {
-        return baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        String normalized = baseUrl == null ? "" : baseUrl.trim();
+        return normalized.endsWith("/") ? normalized.substring(0, normalized.length() - 1) : normalized;
     }
 
     private String env(String name) {

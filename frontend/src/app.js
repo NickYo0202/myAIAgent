@@ -425,7 +425,10 @@ const selectedEvalFile = document.querySelector("#selected-eval-file");
 const evalDatasetList = document.querySelector("#eval-dataset-list");
 const evalRunList = document.querySelector("#eval-run-list");
 const evalOutput = document.querySelector("#eval-output");
+const evalMetrics = document.querySelector("#eval-metrics");
+const evalRunStatus = document.querySelector("#eval-run-status");
 let selectedEvalDatasetId = null;
+let selectedEvalRunId = null;
 
 function renderEvalDatasets(datasets = []) {
   if (!datasets.length) {
@@ -447,14 +450,62 @@ function renderEvalDatasets(datasets = []) {
 function renderEvalRuns(runs = []) {
   if (!runs.length) {
     evalRunList.innerHTML = '<div class="empty-state">暂无评测运行</div>';
+    selectedEvalRunId = null;
     return;
   }
   evalRunList.innerHTML = runs.map((run) => `
-    <article class="document-item" data-eval-run="${escapeHtml(run.runId)}">
+    <article class="document-item ${run.runId === selectedEvalRunId ? "selected" : ""}" data-eval-run="${escapeHtml(run.runId)}">
       <div class="document-main">
         <strong>${escapeHtml(run.name)}</strong>
-        <span>${escapeHtml(run.status)} · hit ${Number(run.metrics?.hitRateAtK || 0).toFixed(3)} · faithful ${Number(run.metrics?.faithfulness || 0).toFixed(3)}</span>
+        <span>${escapeHtml(run.status)} · hit ${formatMetric(run.metrics?.hitRateAtK)} · faithful ${formatMetric(run.metrics?.faithfulness)}</span>
       </div>
+    </article>
+  `).join("");
+}
+
+function formatMetric(value) {
+  return Number(value || 0).toFixed(3);
+}
+
+function renderEvalMetrics(run = null) {
+  if (!run) {
+    evalRunStatus.textContent = "未选择运行";
+    evalMetrics.innerHTML = "";
+    return;
+  }
+  const metrics = run.metrics || {};
+  evalRunStatus.textContent = `${run.status} · ${formatTime(run.endTime || run.startTime || run.createTime)}`;
+  const entries = [
+    ["Total", metrics.total],
+    ["Hit Rate", metrics.hitRateAtK],
+    ["Recall@K", metrics.recallAtK],
+    ["MRR", metrics.mrr],
+    ["Ctx Precision", metrics.contextPrecision],
+    ["Ctx Recall", metrics.contextRecall],
+    ["Answer Rel", metrics.answerRelevancy],
+    ["Faithfulness", metrics.faithfulness],
+    ["Hallucination", metrics.hallucinationRate],
+    ["Refusal", metrics.refusalRate],
+  ];
+  evalMetrics.innerHTML = entries.map(([label, value]) => `
+    <div class="metric-item">
+      <span>${escapeHtml(label)}</span>
+      <strong>${label === "Total" ? Number(value || 0) : formatMetric(value)}</strong>
+    </div>
+  `).join("");
+}
+
+function renderEvalQuestions(questions = []) {
+  renderEvalMetrics(null);
+  if (!questions.length) {
+    evalOutput.textContent = "该评测集暂无问题。";
+    return;
+  }
+  evalOutput.innerHTML = questions.map((question) => `
+    <article class="source-item">
+      <strong>${escapeHtml(question.question)}</strong>
+      <span>${escapeHtml(question.category || "未分类")} · expected chunks ${(question.expectedChunkIds || []).map(escapeHtml).join(", ") || "-"}</span>
+      <p>${escapeHtml(question.expectedAnswer || (question.answerKeywords || []).join(", ") || "未设置 expected answer / keywords")}</p>
     </article>
   `).join("");
 }
@@ -467,7 +518,7 @@ function renderEvalItems(items = []) {
   evalOutput.innerHTML = items.map((item) => `
     <article class="source-item">
       <strong>${escapeHtml(item.question)}</strong>
-      <span>hit ${item.hit ? "Y" : "N"} · rank ${item.firstRank || "-"} · precision ${Number(item.contextPrecision || 0).toFixed(3)} · recall ${Number(item.contextRecall || 0).toFixed(3)} · faith ${Number(item.faithfulness || 0).toFixed(3)}</span>
+      <span>hit ${item.hit ? "Y" : "N"} · rank ${item.firstRank || "-"} · precision ${formatMetric(item.contextPrecision)} · recall ${formatMetric(item.contextRecall)} · relevancy ${formatMetric(item.answerRelevancy)} · faith ${formatMetric(item.faithfulness)}</span>
       <p>${escapeHtml(item.answer || "")}</p>
     </article>
   `).join("");
@@ -493,13 +544,19 @@ evalDatasetList.addEventListener("click", async (event) => {
   selectedEvalDatasetId = item.dataset.evalDataset;
   await loadEvaluation();
   const questions = await requestJson(`/api/rag/eval/datasets/${encodeURIComponent(selectedEvalDatasetId)}/questions`, {headers: {}});
-  evalOutput.textContent = JSON.stringify(questions, null, 2);
+  renderEvalQuestions(questions);
 });
 
 evalRunList.addEventListener("click", async (event) => {
   const item = event.target.closest("[data-eval-run]");
   if (!item) return;
-  const items = await requestJson(`/api/rag/eval/runs/${encodeURIComponent(item.dataset.evalRun)}/items`, {headers: {}});
+  selectedEvalRunId = item.dataset.evalRun;
+  await loadEvaluation();
+  const [run, items] = await Promise.all([
+    requestJson(`/api/rag/eval/runs/${encodeURIComponent(selectedEvalRunId)}`, {headers: {}}),
+    requestJson(`/api/rag/eval/runs/${encodeURIComponent(selectedEvalRunId)}/items`, {headers: {}}),
+  ]);
+  renderEvalMetrics(run);
   renderEvalItems(items);
 });
 
@@ -552,7 +609,9 @@ document.querySelector("#run-eval").addEventListener("click", async () => {
       method: "POST",
       body: JSON.stringify({datasetId: selectedEvalDatasetId, kbId: "default", name: `评测 ${formatTime()}`, vectorTopN: 20, keywordTopN: 20, finalTopK: 5}),
     });
+    selectedEvalRunId = run.runId;
     await loadEvaluation();
+    renderEvalMetrics(run);
     const items = await requestJson(`/api/rag/eval/runs/${encodeURIComponent(run.runId)}/items`, {headers: {}});
     renderEvalItems(items);
     setStatus("完成", "ok");

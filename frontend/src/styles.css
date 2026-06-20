@@ -469,6 +469,40 @@ h3 {
   font-size: 13px;
 }
 
+.subtle-text {
+  color: #58717a;
+  font-size: 13px;
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(116px, 1fr));
+  gap: 10px;
+}
+
+.metric-item {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #e0eaed;
+  border-radius: 8px;
+  background: #fbfdfe;
+}
+
+.metric-item span {
+  overflow: hidden;
+  color: #58717a;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metric-item strong {
+  color: #172026;
+  font-size: 18px;
+}
+
 .answer-box {
   padding: 14px;
   border: 1px solid #e0eaed;
@@ -538,7 +572,8 @@ h3 {
   .knowledge-layout,
   .memory-layout,
   .grid-form,
-  .composer {
+  .composer,
+  .metric-grid {
     grid-template-columns: 1fr;
   }
 

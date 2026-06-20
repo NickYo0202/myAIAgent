@@ -2,6 +2,7 @@ package com.example.agentplatform.service.rag;
 
 import com.example.agentplatform.domain.rag.RagEvalQuestion;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
@@ -26,7 +27,12 @@ public class RagEvalDatasetParser {
 
     private List<RagEvalQuestion> parseJson(String content) {
         try {
-            List<Map<String, Object>> rows = OBJECT_MAPPER.readValue(content, new TypeReference<>() {});
+            JsonNode root = OBJECT_MAPPER.readTree(content);
+            JsonNode rowsNode = root.isArray() ? root : root.path("questions");
+            if (!rowsNode.isArray()) {
+                return List.of();
+            }
+            List<Map<String, Object>> rows = OBJECT_MAPPER.convertValue(rowsNode, new TypeReference<>() {});
             return rows.stream().map(this::fromRow).filter(q -> !q.question().isBlank()).toList();
         } catch (Exception exception) {
             throw new IllegalArgumentException("评测集 JSON 解析失败：" + exception.getMessage(), exception);

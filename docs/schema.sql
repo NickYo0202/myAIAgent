@@ -90,6 +90,42 @@ CREATE TABLE rag_eval_question (
   expected_doc_id VARCHAR(64),
   expected_chunk_ids JSON,
   answer_keywords JSON,
+  expected_answer TEXT,
+  category VARCHAR(128),
   create_time DATETIME,
   INDEX idx_dataset_id(dataset_id)
+);
+
+CREATE TABLE rag_eval_run (
+  id VARCHAR(64) PRIMARY KEY,
+  dataset_id VARCHAR(64) NOT NULL,
+  kb_id VARCHAR(64) NOT NULL,
+  name VARCHAR(255),
+  status VARCHAR(32) NOT NULL,
+  config JSON,
+  metrics JSON,
+  create_time DATETIME,
+  start_time DATETIME,
+  end_time DATETIME,
+  INDEX idx_dataset_id(dataset_id)
+);
+
+CREATE TABLE rag_eval_run_item (
+  id VARCHAR(64) PRIMARY KEY,
+  run_id VARCHAR(64) NOT NULL,
+  question TEXT NOT NULL,
+  expected_answer TEXT,
+  answer_text MEDIUMTEXT,
+  returned_chunk_ids JSON,
+  hit BOOLEAN,
+  first_rank INT,
+  context_precision DOUBLE,
+  context_recall DOUBLE,
+  answer_relevancy DOUBLE,
+  faithfulness DOUBLE,
+  hallucinated BOOLEAN,
+  refused BOOLEAN,
+  error_message TEXT,
+  create_time DATETIME,
+  INDEX idx_run_id(run_id)
 );

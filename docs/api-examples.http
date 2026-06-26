@@ -50,3 +50,40 @@ POST http://localhost:8083/api/rag/query
 Content-Type: application/json
 
 {"question":"平台知识库支持哪些能力？","topK":5}
+
+### Create RAG evaluation dataset
+POST http://localhost:8083/api/rag/eval/datasets
+Content-Type: application/json
+
+{"kbId":"default","name":"RAG 回归评测集","description":"核心检索与回答质量样例","questions":[{"question":"平台知识库支持哪些能力？","expectedChunkIds":["chunk-1"],"expectedAnswer":"支持上传、解析、切片、检索和引用回答。","answerKeywords":["上传","检索","引用回答"],"category":"capability"}]}
+
+### Upload RAG evaluation dataset
+POST http://localhost:8083/api/rag/eval/datasets/upload
+Content-Type: multipart/form-data; boundary=boundary
+
+--boundary
+Content-Disposition: form-data; name="name"
+
+RAG CSV 评测集
+--boundary
+Content-Disposition: form-data; name="file"; filename="rag-eval.csv"
+Content-Type: text/csv
+
+question,expected_chunk_ids,expected_answer,answer_keywords,category
+平台知识库支持哪些能力？,chunk-1,支持上传、解析、切片、检索和引用回答。,上传;检索;引用回答,capability
+--boundary--
+
+### Start RAG evaluation run
+POST http://localhost:8083/api/rag/eval/runs
+Content-Type: application/json
+
+{"datasetId":"replace-with-dataset-id","kbId":"default","name":"RAG 回归运行","topK":5}
+
+### List RAG evaluation runs
+GET http://localhost:8083/api/rag/eval/runs
+
+### Get RAG evaluation run
+GET http://localhost:8083/api/rag/eval/runs/replace-with-run-id
+
+### List RAG evaluation run items
+GET http://localhost:8083/api/rag/eval/runs/replace-with-run-id/items

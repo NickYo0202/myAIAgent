@@ -142,38 +142,101 @@ public class KnowledgeBase {
         if (questions.isEmpty()) {
             return new RagEvaluationResult(0, 0, 0, 0, List.of());
         }
-        int hitCount = 0;
-        double recallSum = 0;
-        double reciprocalRankSum = 0;
+        RagEvaluationScorer scorer = new RagEvaluationScorer();
         List<RagEvaluationItem> items = new ArrayList<>();
         for (RagEvalQuestion question : questions) {
             RetrieveRequest retrieveRequest = new RetrieveRequest(null, request.kbId(), null, question.question(), question.question(), request.vectorTopN(), request.keywordTopN(), request.finalTopK());
             List<ChunkHit> hits = retrieve(retrieveRequest);
-            Set<String> expected = new HashSet<>(question.expectedChunkIds() == null ? List.of() : question.expectedChunkIds());
-            boolean hit = false;
-            int firstRank = 0;
-            int matched = 0;
-            for (int i = 0; i < hits.size(); i++) {
-                if (expected.contains(hits.get(i).chunkId())) {
-                    matched++;
-                    if (!hit) {
-                        hit = true;
-                        firstRank = i + 1;
-                    }
-                }
-            }
-            boolean keywordHit = expected.isEmpty() && question.answerKeywords() != null && !question.answerKeywords().isEmpty()
-                    && hits.stream().anyMatch(result -> question.answerKeywords().stream().anyMatch(keyword -> result.content().contains(keyword)));
-            if (hit || keywordHit) {
-                hitCount++;
-                reciprocalRankSum += firstRank == 0 ? 1.0 : 1.0 / firstRank;
-            }
-            double recall = expected.isEmpty() ? (keywordHit ? 1.0 : 0.0) : (double) matched / expected.size();
-            recallSum += recall;
-            items.add(new RagEvaluationItem(question.question(), hit || keywordHit, firstRank, recall, hits.stream().map(ChunkHit::chunkId).toList()));
+            String answer = evaluationAnswer(question, hits);
+            items.add(scorer.score(question, hits, answer));
         }
-        int total = questions.size();
-        return new RagEvaluationResult(total, (double) hitCount / total, recallSum / total, reciprocalRankSum / total, items);
+        return summarizeEvaluation(items);
+    }
+
+    public RagEvalRun createEvaluationRun(RagEvalRunRequest request) {
+        String datasetId = blankToDefault(request.datasetId(), "");
+        if (datasetId.isBlank()) {
+            throw new IllegalArgumentException("评测集 ID 不能为空。");
+        }
+        String kbId = blankToDefault(request.kbId(), "default");
+        Map<String, Object> config = Map.of(
+                "vectorTopN", positiveOrDefault(request.vectorTopN(), 20),
+                "keywordTopN", positiveOrDefault(request.keywordTopN(), 20),
+                "finalTopK", positiveOrDefault(request.finalTopK(), 5)
+        );
+        RagEvalRun run = evalCatalog.createRun(datasetId, kbId, blankToDefault(request.name(), "RAG 评测运行"), config);
+        try {
+            List<RagEvalQuestion> questions = evalCatalog.questions(datasetId);
+            RagEvaluationRequest evaluationRequest = new RagEvaluationRequest(kbId, datasetId, request.vectorTopN(), request.keywordTopN(), request.finalTopK(), questions);
+            RagEvaluationResult result = evaluate(evaluationRequest);
+            List<RagEvalRunItem> runItems = new ArrayList<>();
+            for (RagEvaluationItem item : result.items()) {
+                RagEvalQuestion question = questions.stream()
+                        .filter(candidate -> candidate.question().equals(item.question()))
+                        .findFirst()
+                        .orElse(new RagEvalQuestion(item.question(), List.of(), List.of()));
+                List<ChunkHit> hits = retrieve(new RetrieveRequest(null, kbId, null, item.question(), item.question(), request.vectorTopN(), request.keywordTopN(), request.finalTopK()));
+                runItems.add(new RagEvalRunItem(
+                        UUID.randomUUID().toString(),
+                        run.runId(),
+                        item.question(),
+                        question.expectedAnswer(),
+                        evaluationAnswer(question, hits),
+                        item.returnedChunkIds(),
+                        item.hit(),
+                        item.firstRank(),
+                        item.contextPrecision(),
+                        item.contextRecall(),
+                        item.answerRelevancy(),
+                        item.faithfulness(),
+                        item.hallucinated(),
+                        item.refused(),
+                        ""
+                ));
+            }
+            evalCatalog.completeRun(run.runId(), result, runItems);
+        } catch (RuntimeException exception) {
+            evalCatalog.failRun(run.runId(), exception.getMessage());
+            throw exception;
+        }
+        return evalCatalog.run(run.runId()).orElse(run);
+    }
+
+    public List<RagEvalRun> evaluationRuns() {
+        return evalCatalog.runs();
+    }
+
+    public Optional<RagEvalRun> evaluationRun(String runId) {
+        return evalCatalog.run(runId);
+    }
+
+    public List<RagEvalRunItem> evaluationRunItems(String runId) {
+        return evalCatalog.runItems(runId);
+    }
+
+    private RagEvaluationResult summarizeEvaluation(List<RagEvaluationItem> items) {
+        int total = items.size();
+        if (total == 0) {
+            return new RagEvaluationResult(0, 0, 0, 0, List.of());
+        }
+        double hitRate = items.stream().filter(RagEvaluationItem::hit).count() / (double) total;
+        double recall = items.stream().mapToDouble(RagEvaluationItem::recall).average().orElse(0.0);
+        double mrr = items.stream().mapToDouble(item -> item.firstRank() > 0 ? 1.0 / item.firstRank() : 0.0).average().orElse(0.0);
+        double contextPrecision = items.stream().mapToDouble(RagEvaluationItem::contextPrecision).average().orElse(0.0);
+        double contextRecall = items.stream().mapToDouble(RagEvaluationItem::contextRecall).average().orElse(0.0);
+        double answerRelevancy = items.stream().mapToDouble(RagEvaluationItem::answerRelevancy).average().orElse(0.0);
+        double faithfulness = items.stream().mapToDouble(RagEvaluationItem::faithfulness).average().orElse(0.0);
+        double hallucinationRate = items.stream().filter(RagEvaluationItem::hallucinated).count() / (double) total;
+        double refusalRate = items.stream().filter(RagEvaluationItem::refused).count() / (double) total;
+        return new RagEvaluationResult(total, hitRate, recall, mrr, items, contextPrecision, contextRecall, answerRelevancy, faithfulness, hallucinationRate, refusalRate);
+    }
+
+    private String evaluationAnswer(RagEvalQuestion question, List<ChunkHit> hits) {
+        if (hits.isEmpty()) {
+            return "不知道，知识库中没有检索到相关依据。";
+        }
+        List<KnowledgeChunk> sources = hits.stream().map(ChunkHit::toKnowledgeChunk).toList();
+        return new RagAnswerGenerator("extractive").generate(question.question(), sources);
     }
 
     public RagEvalDataset createDataset(RagEvalDatasetCreateRequest request) {

@@ -35,7 +35,7 @@ public class RagMysql {
     }
 
     static RagMysql fromEnv(RagMapper mapper) {
-        String storage = Optional.ofNullable(System.getenv("RAG_STORAGE")).orElse("json").trim();
+        String storage = Optional.ofNullable(System.getenv("RAG_STORAGE")).orElse("mysql").trim();
         boolean enabled = "mysql".equalsIgnoreCase(storage) && mapper != null;
         return new RagMysql(enabled, mapper);
     }
@@ -145,6 +145,8 @@ public class RagMysql {
                             "",
                             writeJson(question.expectedChunkIds() == null ? List.of() : question.expectedChunkIds()),
                             writeJson(question.answerKeywords() == null ? List.of() : question.answerKeywords()),
+                            question.expectedAnswer() == null ? "" : question.expectedAnswer(),
+                            question.category() == null ? "" : question.category(),
                             Timestamp.from(now)
                     ))
                     .toList();
@@ -180,12 +182,138 @@ public class RagMysql {
                     .map(row -> new RagEvalQuestion(
                             stringColumn(row, "question"),
                             readStringList(stringColumn(row, "expected_chunk_ids")),
-                            readStringList(stringColumn(row, "answer_keywords"))
+                            readStringList(stringColumn(row, "answer_keywords")),
+                            stringColumn(row, "expected_answer"),
+                            stringColumn(row, "category")
                     ))
                     .toList();
         } catch (Exception exception) {
             throw new IllegalStateException("加载 RAG 评测问题失败：" + exception.getMessage(), exception);
         }
+    }
+
+    public RagEvalRun createRun(String datasetId, String kbId, String name, Map<String, Object> config) {
+        String runId = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        try {
+            mapper.insertRun(new RagEvalRunRow(runId, datasetId, kbId, name, "RUNNING", writeJson(config), "{}", Timestamp.from(now), Timestamp.from(now), null));
+            return new RagEvalRun(runId, datasetId, kbId, name, "RUNNING", now, now, now, Map.of());
+        } catch (Exception exception) {
+            throw new IllegalStateException("创建 RAG 评测运行失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    public void completeRun(String runId, RagEvaluationResult result, List<RagEvalRunItem> items) {
+        Instant now = Instant.now();
+        try {
+            if (items != null && !items.isEmpty()) {
+                List<RagEvalRunItemRow> rows = items.stream()
+                        .map(item -> new RagEvalRunItemRow(
+                                item.itemId(),
+                                item.runId(),
+                                item.question(),
+                                item.expectedAnswer(),
+                                item.answer(),
+                                writeJson(item.returnedChunkIds()),
+                                item.hit(),
+                                item.firstRank(),
+                                item.contextPrecision(),
+                                item.contextRecall(),
+                                item.answerRelevancy(),
+                                item.faithfulness(),
+                                item.hallucinated(),
+                                item.refused(),
+                                item.errorMessage(),
+                                Timestamp.from(now)
+                        ))
+                        .toList();
+                mapper.insertRunItems(rows);
+            }
+            mapper.updateRunResult(runId, "COMPLETED", writeJson(metrics(result)), Timestamp.from(now));
+        } catch (Exception exception) {
+            mapper.updateRunResult(runId, "FAILED", writeJson(Map.of("error", exception.getMessage())), Timestamp.from(now));
+            throw new IllegalStateException("保存 RAG 评测运行结果失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    public void failRun(String runId, String errorMessage) {
+        try {
+            mapper.failRun(runId, writeJson(Map.of("error", errorMessage == null ? "" : errorMessage)), Timestamp.from(Instant.now()));
+        } catch (Exception exception) {
+            throw new IllegalStateException("标记 RAG 评测运行失败状态失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    public List<RagEvalRun> runs() {
+        try {
+            return mapper.runs().stream().map(this::toRun).toList();
+        } catch (Exception exception) {
+            throw new IllegalStateException("加载 RAG 评测运行列表失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    public Optional<RagEvalRun> run(String runId) {
+        try {
+            Map<String, Object> row = mapper.run(runId);
+            return row == null || row.isEmpty() ? Optional.empty() : Optional.of(toRun(row));
+        } catch (Exception exception) {
+            throw new IllegalStateException("加载 RAG 评测运行失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    public List<RagEvalRunItem> runItems(String runId) {
+        try {
+            return mapper.runItems(runId).stream()
+                    .map(row -> new RagEvalRunItem(
+                            stringColumn(row, "id"),
+                            stringColumn(row, "run_id"),
+                            stringColumn(row, "question"),
+                            stringColumn(row, "expected_answer"),
+                            stringColumn(row, "answer_text"),
+                            readStringList(stringColumn(row, "returned_chunk_ids")),
+                            booleanColumn(row, "hit"),
+                            intColumn(row, "first_rank"),
+                            doubleColumn(row, "context_precision"),
+                            doubleColumn(row, "context_recall"),
+                            doubleColumn(row, "answer_relevancy"),
+                            doubleColumn(row, "faithfulness"),
+                            booleanColumn(row, "hallucinated"),
+                            booleanColumn(row, "refused"),
+                            stringColumn(row, "error_message")
+                    ))
+                    .toList();
+        } catch (Exception exception) {
+            throw new IllegalStateException("加载 RAG 评测明细失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    private RagEvalRun toRun(Map<String, Object> row) {
+        return new RagEvalRun(
+                stringColumn(row, "id"),
+                stringColumn(row, "dataset_id"),
+                stringColumn(row, "kb_id"),
+                stringColumn(row, "name"),
+                stringColumn(row, "status"),
+                instantColumn(row, "create_time"),
+                instantColumn(row, "start_time"),
+                instantColumn(row, "end_time"),
+                readMap(stringColumn(row, "metrics"))
+        );
+    }
+
+    private Map<String, Object> metrics(RagEvaluationResult result) {
+        return Map.of(
+                "total", result.total(),
+                "hitRateAtK", result.hitRateAtK(),
+                "recallAtK", result.recallAtK(),
+                "mrr", result.mrr(),
+                "contextPrecision", result.contextPrecision(),
+                "contextRecall", result.contextRecall(),
+                "answerRelevancy", result.answerRelevancy(),
+                "faithfulness", result.faithfulness(),
+                "hallucinationRate", result.hallucinationRate(),
+                "refusalRate", result.refusalRate()
+        );
     }
 
     private void initSchema() {
@@ -194,9 +322,13 @@ public class RagMysql {
             mapper.createChunkTable();
             mapper.createEvalDatasetTable();
             mapper.createEvalQuestionTable();
+            mapper.createEvalRunTable();
+            mapper.createEvalRunItemTable();
             addChunkColumnIfMissing("page", "INT DEFAULT 0");
             addChunkColumnIfMissing("source", "VARCHAR(512)");
             addChunkColumnIfMissing("tags", "JSON");
+            addEvalQuestionColumnIfMissing("expected_answer", "TEXT");
+            addEvalQuestionColumnIfMissing("category", "VARCHAR(128)");
         } catch (Exception exception) {
             throw new IllegalStateException("初始化 MySQL RAG 表失败：" + exception.getMessage(), exception);
         }
@@ -205,9 +337,26 @@ public class RagMysql {
     private void addChunkColumnIfMissing(String column, String definition) {
         try {
             mapper.addChunkColumnIfMissing(column, definition);
-        } catch (Exception ignored) {
-            // Column already exists.
+        } catch (Exception exception) {
+            if (!isDuplicateColumn(exception)) {
+                throw exception;
+            }
         }
+    }
+
+    private void addEvalQuestionColumnIfMissing(String column, String definition) {
+        try {
+            mapper.addEvalQuestionColumnIfMissing(column, definition);
+        } catch (Exception exception) {
+            if (!isDuplicateColumn(exception)) {
+                throw exception;
+            }
+        }
+    }
+
+    private boolean isDuplicateColumn(Exception exception) {
+        String message = exception.getMessage() == null ? "" : exception.getMessage().toLowerCase(Locale.ROOT);
+        return message.contains("duplicate column") || message.contains("duplicate column name");
     }
 
     private String writeJson(Object value) {
@@ -247,6 +396,29 @@ public class RagMysql {
     private String stringColumn(Map<String, Object> row, String column) {
         Object value = columnValue(row, column);
         return value == null ? "" : String.valueOf(value);
+    }
+
+    private double doubleColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        try {
+            return Double.parseDouble(String.valueOf(value));
+        } catch (Exception ignored) {
+            return 0.0;
+        }
+    }
+
+    private boolean booleanColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        if (value instanceof Boolean bool) {
+            return bool;
+        }
+        if (value instanceof Number number) {
+            return number.intValue() != 0;
+        }
+        return Boolean.parseBoolean(String.valueOf(value));
     }
 
     private int intColumn(Map<String, Object> row, String column) {

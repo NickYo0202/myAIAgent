@@ -11,10 +11,13 @@ import com.example.agentplatform.domain.rag.KnowledgeChunk;
 import com.example.agentplatform.domain.rag.RagEvalDataset;
 import com.example.agentplatform.domain.rag.RagEvalQuestion;
 import com.example.agentplatform.domain.rag.RagEvaluationResult;
+import com.example.agentplatform.domain.rag.RagEvalRun;
+import com.example.agentplatform.domain.rag.RagEvalRunItem;
 import com.example.agentplatform.service.rag.ContextCompressor;
 import com.example.agentplatform.service.rag.KnowledgeBase;
 import com.example.agentplatform.service.rag.RagAnswerGenerator;
 import com.example.agentplatform.service.rag.RagRuntime;
+import com.example.agentplatform.service.rag.RagEvalDatasetParser;
 import com.example.agentplatform.util.rag.parser.DocumentParser;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -40,6 +43,7 @@ public class RagController {
     private final String promptServiceBaseUrl;
     private final DocumentParser documentParser = new DocumentParser();
     private final ContextCompressor contextCompressor = new ContextCompressor();
+    private final RagEvalDatasetParser evalDatasetParser = new RagEvalDatasetParser();
 
     public RagController(RagRuntime runtime, @Value("${rag.prompt-service.base-url:}") String promptServiceBaseUrl) {
         this.runtime = runtime;
@@ -126,6 +130,42 @@ public class RagController {
     @GetMapping("/eval/datasets/{datasetId}/questions")
     public ApiResponse<List<RagEvalQuestion>> datasetQuestions(@PathVariable String datasetId) {
         return ApiResponse.success(knowledgeBase().datasetQuestions(datasetId));
+    }
+
+    @PostMapping("/eval/datasets/upload")
+    public ApiResponse<RagEvalDataset> uploadDataset(@RequestParam("file") MultipartFile file,
+                                                     @RequestParam(value = "kbId", defaultValue = "default") String kbId,
+                                                     @RequestParam(value = "name", required = false) String name,
+                                                     @RequestParam(value = "description", required = false) String description) throws Exception {
+        if (file == null || file.isEmpty()) {
+            throw new IllegalArgumentException("评测集文件不能为空。");
+        }
+        List<RagEvalQuestion> questions = evalDatasetParser.parse(file.getOriginalFilename(), file.getBytes());
+        if (questions.isEmpty()) {
+            throw new IllegalArgumentException("评测集没有有效问题。");
+        }
+        String datasetName = name == null || name.isBlank() ? file.getOriginalFilename() : name;
+        return ApiResponse.success(knowledgeBase().createDataset(new RagEvalDatasetCreateRequest(kbId, datasetName, description == null ? "" : description, questions)));
+    }
+
+    @PostMapping("/eval/runs")
+    public ApiResponse<RagEvalRun> createEvalRun(@RequestBody RagEvalRunRequest request) {
+        return ApiResponse.success(knowledgeBase().createEvaluationRun(request));
+    }
+
+    @GetMapping("/eval/runs")
+    public ApiResponse<List<RagEvalRun>> evalRuns() {
+        return ApiResponse.success(knowledgeBase().evaluationRuns());
+    }
+
+    @GetMapping("/eval/runs/{runId}")
+    public ApiResponse<RagEvalRun> evalRun(@PathVariable String runId) {
+        return ApiResponse.success(knowledgeBase().evaluationRun(runId).orElseThrow(() -> new IllegalArgumentException("评测运行不存在。")));
+    }
+
+    @GetMapping("/eval/runs/{runId}/items")
+    public ApiResponse<List<RagEvalRunItem>> evalRunItems(@PathVariable String runId) {
+        return ApiResponse.success(knowledgeBase().evaluationRunItems(runId));
     }
 
     @ExceptionHandler({IllegalArgumentException.class, IllegalStateException.class})

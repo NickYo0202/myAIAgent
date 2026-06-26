@@ -2,6 +2,7 @@ const titles = {
   chat: "对话与 Agent 执行台",
   knowledge: "知识库检索",
   prompt: "Prompt 管理中心",
+  evaluation: "RAG 评测体系",
   memory: "长期记忆管理",
   image: "文生图任务",
 };
@@ -246,6 +247,11 @@ document.querySelectorAll(".nav").forEach((button) => {
     if (view === "prompt") {
       loadPrompts().catch((error) => {
         promptOutput.textContent = `加载失败：${error.message}`;
+      });
+    }
+    if (view === "evaluation") {
+      loadEvaluation().catch((error) => {
+        evalOutput.textContent = `加载失败：${error.message}`;
       });
     }
     if (view === "memory") {
@@ -577,6 +583,208 @@ document.querySelector("#rag-form").addEventListener("submit", async (event) => 
     setStatus("完成", "ok");
   } catch (error) {
     knowledgeOutput.textContent = `检索失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+});
+
+
+const evalFile = document.querySelector("#eval-file");
+const selectedEvalFile = document.querySelector("#selected-eval-file");
+const evalDatasetList = document.querySelector("#eval-dataset-list");
+const evalRunList = document.querySelector("#eval-run-list");
+const evalOutput = document.querySelector("#eval-output");
+const evalMetrics = document.querySelector("#eval-metrics");
+const evalRunStatus = document.querySelector("#eval-run-status");
+let selectedEvalDatasetId = null;
+let selectedEvalRunId = null;
+
+function renderEvalDatasets(datasets = []) {
+  if (!datasets.length) {
+    evalDatasetList.innerHTML = '<div class="empty-state">暂无评测集</div>';
+    selectedEvalDatasetId = null;
+    return;
+  }
+  if (!selectedEvalDatasetId) selectedEvalDatasetId = datasets[0].datasetId;
+  evalDatasetList.innerHTML = datasets.map((dataset) => `
+    <article class="document-item ${dataset.datasetId === selectedEvalDatasetId ? "selected" : ""}" data-eval-dataset="${escapeHtml(dataset.datasetId)}">
+      <div class="document-main">
+        <strong>${escapeHtml(dataset.name)}</strong>
+        <span>${dataset.questionCount} 个问题 · ${escapeHtml(dataset.kbId)} · ${formatTime(dataset.createTime)}</span>
+      </div>
+    </article>
+  `).join("");
+}
+
+function renderEvalRuns(runs = []) {
+  if (!runs.length) {
+    evalRunList.innerHTML = '<div class="empty-state">暂无评测运行</div>';
+    selectedEvalRunId = null;
+    return;
+  }
+  evalRunList.innerHTML = runs.map((run) => `
+    <article class="document-item ${run.runId === selectedEvalRunId ? "selected" : ""}" data-eval-run="${escapeHtml(run.runId)}">
+      <div class="document-main">
+        <strong>${escapeHtml(run.name)}</strong>
+        <span>${escapeHtml(run.status)} · hit ${formatMetric(run.metrics?.hitRateAtK)} · faithful ${formatMetric(run.metrics?.faithfulness)}</span>
+      </div>
+    </article>
+  `).join("");
+}
+
+function formatMetric(value) {
+  return Number(value || 0).toFixed(3);
+}
+
+function renderEvalMetrics(run = null) {
+  if (!run) {
+    evalRunStatus.textContent = "未选择运行";
+    evalMetrics.innerHTML = "";
+    return;
+  }
+  const metrics = run.metrics || {};
+  evalRunStatus.textContent = `${run.status} · ${formatTime(run.endTime || run.startTime || run.createTime)}`;
+  const entries = [
+    ["Total", metrics.total],
+    ["Hit Rate", metrics.hitRateAtK],
+    ["Recall@K", metrics.recallAtK],
+    ["MRR", metrics.mrr],
+    ["Ctx Precision", metrics.contextPrecision],
+    ["Ctx Recall", metrics.contextRecall],
+    ["Answer Rel", metrics.answerRelevancy],
+    ["Faithfulness", metrics.faithfulness],
+    ["Hallucination", metrics.hallucinationRate],
+    ["Refusal", metrics.refusalRate],
+  ];
+  evalMetrics.innerHTML = entries.map(([label, value]) => `
+    <div class="metric-item">
+      <span>${escapeHtml(label)}</span>
+      <strong>${label === "Total" ? Number(value || 0) : formatMetric(value)}</strong>
+    </div>
+  `).join("");
+}
+
+function renderEvalQuestions(questions = []) {
+  renderEvalMetrics(null);
+  if (!questions.length) {
+    evalOutput.textContent = "该评测集暂无问题。";
+    return;
+  }
+  evalOutput.innerHTML = questions.map((question) => `
+    <article class="source-item">
+      <strong>${escapeHtml(question.question)}</strong>
+      <span>${escapeHtml(question.category || "未分类")} · expected chunks ${(question.expectedChunkIds || []).map(escapeHtml).join(", ") || "-"}</span>
+      <p>${escapeHtml(question.expectedAnswer || (question.answerKeywords || []).join(", ") || "未设置 expected answer / keywords")}</p>
+    </article>
+  `).join("");
+}
+
+function renderEvalItems(items = []) {
+  if (!items.length) {
+    evalOutput.textContent = "暂无评测明细。";
+    return;
+  }
+  evalOutput.innerHTML = items.map((item) => `
+    <article class="source-item">
+      <strong>${escapeHtml(item.question)}</strong>
+      <span>hit ${item.hit ? "Y" : "N"} · rank ${item.firstRank || "-"} · precision ${formatMetric(item.contextPrecision)} · recall ${formatMetric(item.contextRecall)} · relevancy ${formatMetric(item.answerRelevancy)} · faith ${formatMetric(item.faithfulness)}</span>
+      <p>${escapeHtml(item.answer || "")}</p>
+    </article>
+  `).join("");
+}
+
+async function loadEvaluation() {
+  const [datasets, runs] = await Promise.all([
+    requestJson("/api/rag/eval/datasets", {headers: {}}),
+    requestJson("/api/rag/eval/runs", {headers: {}}),
+  ]);
+  renderEvalDatasets(datasets);
+  renderEvalRuns(runs);
+}
+
+evalFile.addEventListener("change", () => {
+  const file = evalFile.files?.[0];
+  selectedEvalFile.textContent = file ? `${file.name} · ${formatBytes(file.size)}` : "未选择文件";
+});
+
+evalDatasetList.addEventListener("click", async (event) => {
+  const item = event.target.closest("[data-eval-dataset]");
+  if (!item) return;
+  selectedEvalDatasetId = item.dataset.evalDataset;
+  await loadEvaluation();
+  const questions = await requestJson(`/api/rag/eval/datasets/${encodeURIComponent(selectedEvalDatasetId)}/questions`, {headers: {}});
+  renderEvalQuestions(questions);
+});
+
+evalRunList.addEventListener("click", async (event) => {
+  const item = event.target.closest("[data-eval-run]");
+  if (!item) return;
+  selectedEvalRunId = item.dataset.evalRun;
+  await loadEvaluation();
+  const [run, items] = await Promise.all([
+    requestJson(`/api/rag/eval/runs/${encodeURIComponent(selectedEvalRunId)}`, {headers: {}}),
+    requestJson(`/api/rag/eval/runs/${encodeURIComponent(selectedEvalRunId)}/items`, {headers: {}}),
+  ]);
+  renderEvalMetrics(run);
+  renderEvalItems(items);
+});
+
+document.querySelector("#refresh-eval").addEventListener("click", async () => {
+  setStatus("刷新中", "busy");
+  try {
+    await loadEvaluation();
+    setStatus("完成", "ok");
+  } catch (error) {
+    evalOutput.textContent = `刷新失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+});
+
+document.querySelector("#eval-upload-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const file = evalFile.files?.[0];
+  if (!file) {
+    evalOutput.textContent = "请先选择 CSV 或 JSON 评测集文件。";
+    return;
+  }
+  setStatus("上传中", "busy");
+  try {
+    const body = new FormData();
+    body.append("file", file);
+    body.append("name", document.querySelector("#eval-name").value.trim() || file.name);
+    const response = await fetch("/api/rag/eval/datasets/upload", {method: "POST", body});
+    const payload = await response.json();
+    if (!response.ok || payload?.code !== 0) throw new Error(payload?.message || `HTTP ${response.status}`);
+    selectedEvalDatasetId = payload.data.datasetId;
+    evalOutput.textContent = `已上传评测集：${payload.data.name}，共 ${payload.data.questionCount} 个问题。`;
+    evalFile.value = "";
+    selectedEvalFile.textContent = "未选择文件";
+    await loadEvaluation();
+    setStatus("已上传", "ok");
+  } catch (error) {
+    evalOutput.textContent = `上传失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+});
+
+document.querySelector("#run-eval").addEventListener("click", async () => {
+  if (!selectedEvalDatasetId) {
+    evalOutput.textContent = "请先选择评测集。";
+    return;
+  }
+  setStatus("评测中", "busy");
+  try {
+    const run = await requestJson("/api/rag/eval/runs", {
+      method: "POST",
+      body: JSON.stringify({datasetId: selectedEvalDatasetId, kbId: "default", name: `评测 ${formatTime()}`, vectorTopN: 20, keywordTopN: 20, finalTopK: 5}),
+    });
+    selectedEvalRunId = run.runId;
+    await loadEvaluation();
+    renderEvalMetrics(run);
+    const items = await requestJson(`/api/rag/eval/runs/${encodeURIComponent(run.runId)}/items`, {headers: {}});
+    renderEvalItems(items);
+    setStatus("完成", "ok");
+  } catch (error) {
+    evalOutput.textContent = `评测失败：${error.message}`;
     setStatus("失败", "error");
   }
 });

@@ -16,6 +16,7 @@ import com.example.agentplatform.service.rag.KnowledgeBase;
 import com.example.agentplatform.service.rag.RagAnswerGenerator;
 import com.example.agentplatform.service.rag.RagRuntime;
 import com.example.agentplatform.util.rag.parser.DocumentParser;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,11 +37,13 @@ import java.util.UUID;
 @RequestMapping("/api/rag")
 public class RagController {
     private final RagRuntime runtime;
+    private final String promptServiceBaseUrl;
     private final DocumentParser documentParser = new DocumentParser();
     private final ContextCompressor contextCompressor = new ContextCompressor();
 
-    public RagController(RagRuntime runtime) {
+    public RagController(RagRuntime runtime, @Value("${rag.prompt-service.base-url:}") String promptServiceBaseUrl) {
         this.runtime = runtime;
+        this.promptServiceBaseUrl = promptServiceBaseUrl == null ? "" : promptServiceBaseUrl.trim();
     }
 
     @GetMapping("/documents")
@@ -96,7 +99,7 @@ public class RagController {
         int topK = request.topK() > 0 ? request.topK() : 5;
         List<ChunkHit> hits = knowledgeBase().retrieve(new RetrieveRequest(null, "default", null, question, question, topK * 4, topK * 4, topK));
         List<KnowledgeChunk> sources = hits.stream().map(ChunkHit::toKnowledgeChunk).toList();
-        String answer = new RagAnswerGenerator(runtime.answerMode()).generate(question, sources);
+        String answer = new RagAnswerGenerator(runtime.answerMode(), promptServiceBaseUrl).generate(question, sources);
         return ApiResponse.success(new RagAnswerResponse(answer, hits.stream().map(RagSourceView::from).toList()));
     }
 

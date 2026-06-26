@@ -239,6 +239,35 @@ button {
   gap: 16px;
 }
 
+.prompt-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 0.8fr) minmax(320px, 1fr);
+  gap: 16px;
+}
+
+.prompt-version-form {
+  grid-column: 2;
+}
+
+.prompt-detail-panel {
+  grid-column: 1 / -1;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.button-row button {
+  min-width: 112px;
+}
+
+.document-item.selected {
+  border-color: #176b78;
+  background: #eef8fa;
+}
+
 .grid-form {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -537,6 +566,7 @@ h3 {
   .split,
   .knowledge-layout,
   .memory-layout,
+  .prompt-layout,
   .grid-form,
   .composer {
     grid-template-columns: 1fr;
@@ -550,7 +580,9 @@ h3 {
   .memory-search-form,
   .memory-settings,
   .memory-list-panel,
-  .memory-result-panel {
+  .memory-result-panel,
+  .prompt-version-form,
+  .prompt-detail-panel {
     grid-column: auto;
     grid-row: auto;
   }

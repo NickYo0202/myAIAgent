@@ -188,6 +188,7 @@ services:
       RAG_RERANK_MODEL: ${RAG_RERANK_MODEL:-bge-reranker-base}
       RAG_RERANK_TIMEOUT_SECONDS: ${RAG_RERANK_TIMEOUT_SECONDS:-30}
       RAG_RERANK_CANDIDATE_TOP_N: ${RAG_RERANK_CANDIDATE_TOP_N:-40}
+      PROMPT_SERVICE_BASE_URL: ${PROMPT_SERVICE_BASE_URL:-http://prompt-service:8089/api/prompts}
     volumes:
       - rag-data:/data/rag
     ports:
@@ -197,6 +198,23 @@ services:
       - redis
       - milvus
       - bge-service
+      - prompt-service
+
+  prompt-service:
+    build:
+      context: ..
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: prompt-service
+    environment:
+      SPRING_DATASOURCE_URL: ${PROMPT_SPRING_DATASOURCE_URL:-jdbc:mysql://mysql:3306/agent_platform?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+      SPRING_DATASOURCE_USERNAME: ${PROMPT_SPRING_DATASOURCE_USERNAME:-root}
+      SPRING_DATASOURCE_PASSWORD: ${PROMPT_SPRING_DATASOURCE_PASSWORD:-agent_root}
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
+    ports:
+      - "8089:8089"
+    depends_on:
+      - mysql
 
   agent-service:
     build:
@@ -246,6 +264,7 @@ services:
       - auth-service
       - chat-service
       - rag-service
+      - prompt-service
       - agent-service
       - image-service
       - model-service

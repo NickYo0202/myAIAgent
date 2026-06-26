@@ -16,6 +16,7 @@
         <module>model-service</module>
         <module>chat-service</module>
         <module>rag-service</module>
+        <module>prompt-service</module>
         <module>agent-service</module>
         <module>image-service</module>
     </modules>

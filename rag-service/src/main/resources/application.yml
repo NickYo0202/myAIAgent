@@ -25,6 +25,8 @@ spring:
 rag:
   answer:
     mode: llm
+  prompt-service:
+    base-url: ${PROMPT_SERVICE_BASE_URL:http://prompt-service:8089/api/prompts}
 
 agent:
   redis:

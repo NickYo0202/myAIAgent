@@ -71,6 +71,14 @@ services:
   python-agent:
     build:
       context: ../python-agent
+    environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+      QWEN_API_KEY: ${QWEN_API_KEY:-}
+      QWEN_BASE_URL: ${QWEN_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      QWEN_MODEL: ${QWEN_MODEL:-qwen3.6-plus}
+      RAG_BASE_URL: http://rag-service:8083/api/rag
     ports:
       - "8100:8100"
 
@@ -224,9 +232,16 @@ services:
         SERVICE: agent-service
     environment:
       PYTHON_AGENT_BASE_URL: http://python-agent:8100
+      AGENT_SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/agent_platform?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      AGENT_SPRING_DATASOURCE_USERNAME: root
+      AGENT_SPRING_DATASOURCE_PASSWORD: agent_root
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
     ports:
       - "8085:8085"
     depends_on:
+      - mysql
+      - redis
       - python-agent
 
   image-service:

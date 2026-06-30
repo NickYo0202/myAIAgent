@@ -1,6 +1,6 @@
 # 企业级 AI Agent 平台
 
-本项目是一个本地可一键启动的企业级 AI Agent 平台原型，覆盖 AI 对话、知识库 RAG、长期记忆、Agent 工具调用、文生图、多模型调用、认证与网关模块。当前重点能力是基于 MySQL + Milvus + BGE + 本地 BM25 的持久化 RAG，以及 MySQL + Milvus 的长期记忆 MVP。工作流功能当前不做，相关后端模块已移除。
+本项目是一个本地可一键启动的企业级 AI Agent 平台原型，覆盖 AI 对话、知识库 RAG、长期记忆、Agent 工具调用、文生图、多模型调用、认证与网关模块。当前重点能力是基于 MySQL + Milvus + BGE + 本地 BM25 的持久化 RAG、RAG Evaluation Center，以及 MySQL + Milvus 的 Memory 2.0。工作流功能当前不做，相关后端模块已移除。
 
 ## 目录
 

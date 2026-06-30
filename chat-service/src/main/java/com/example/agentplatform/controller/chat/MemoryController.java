@@ -58,8 +58,8 @@ public class MemoryController {
     }
 
     @GetMapping("/list")
-    public ApiResponse<List<LongTermMemoryView>> list() {
-        return ApiResponse.success(longTermMemoryService.listActive());
+    public ApiResponse<List<LongTermMemoryView>> list(@RequestParam(value = "userId", required = false) String userId) {
+        return ApiResponse.success(longTermMemoryService.listActive(userId));
     }
 
     @PostMapping("/save")
@@ -73,24 +73,41 @@ public class MemoryController {
     }
 
     @DeleteMapping("/{memoryId}")
-    public ApiResponse<Map<String, Object>> delete(@PathVariable("memoryId") long memoryId) {
-        boolean deleted = longTermMemoryService.delete(memoryId);
+    public ApiResponse<Map<String, Object>> delete(@PathVariable("memoryId") long memoryId,
+                                                   @RequestParam(value = "userId", required = false) String userId) {
+        boolean deleted = longTermMemoryService.delete(memoryId, userId);
         return ApiResponse.success(Map.of("memoryId", memoryId, "deleted", deleted));
     }
 
     @PostMapping("/clear")
-    public ApiResponse<MemoryClearResult> clear() {
-        return ApiResponse.success(new MemoryClearResult(longTermMemoryService.clear()));
+    public ApiResponse<MemoryClearResult> clear(@RequestParam(value = "userId", required = false) String userId) {
+        return ApiResponse.success(new MemoryClearResult(longTermMemoryService.clear(userId)));
     }
 
     @GetMapping("/settings")
-    public ApiResponse<MemorySetting> settings() {
-        return ApiResponse.success(longTermMemoryService.settings());
+    public ApiResponse<MemorySetting> settings(@RequestParam(value = "userId", required = false) String userId) {
+        return ApiResponse.success(longTermMemoryService.settings(userId));
     }
 
     @PostMapping("/settings")
     public ApiResponse<MemorySetting> updateSettings(@RequestBody MemorySettingRequest request) {
         return ApiResponse.success(longTermMemoryService.updateSettings(request));
+    }
+
+    @GetMapping("/metrics")
+    public ApiResponse<MemoryMetrics> metrics(@RequestParam(value = "userId", required = false) String userId) {
+        return ApiResponse.success(longTermMemoryService.metrics(userId));
+    }
+
+    @PostMapping("/lifecycle/run")
+    public ApiResponse<Map<String, Integer>> runLifecycle(@RequestParam(value = "userId", required = false) String userId) {
+        return ApiResponse.success(longTermMemoryService.runLifecycle(userId));
+    }
+
+    @GetMapping("/logs")
+    public ApiResponse<List<MemoryLogEntry>> logs(@RequestParam("memoryId") long memoryId,
+                                                  @RequestParam(value = "userId", required = false) String userId) {
+        return ApiResponse.success(longTermMemoryService.logs(memoryId, userId));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

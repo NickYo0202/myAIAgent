@@ -180,6 +180,7 @@ public class RagMysql {
         try {
             return mapper.questions(datasetId).stream()
                     .map(row -> new RagEvalQuestion(
+                            stringColumn(row, "id"),
                             stringColumn(row, "question"),
                             readStringList(stringColumn(row, "expected_chunk_ids")),
                             readStringList(stringColumn(row, "answer_keywords")),
@@ -189,6 +190,69 @@ public class RagMysql {
                     .toList();
         } catch (Exception exception) {
             throw new IllegalStateException("加载 RAG 评测问题失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    public RagEvalQuestion addQuestion(String datasetId, RagEvalQuestion question) {
+        ensureDatasetExists(datasetId);
+        validateQuestion(question);
+        String questionId = question.questionId() == null || question.questionId().isBlank() ? UUID.randomUUID().toString() : question.questionId();
+        Instant now = Instant.now();
+        RagEvalQuestion saved = new RagEvalQuestion(questionId, question.question(), question.expectedChunkIds(), question.answerKeywords(), question.expectedAnswer(), question.category());
+        try {
+            mapper.insertQuestion(new RagEvalQuestionRow(
+                    questionId,
+                    datasetId,
+                    saved.question(),
+                    "",
+                    writeJson(saved.expectedChunkIds()),
+                    writeJson(saved.answerKeywords()),
+                    saved.expectedAnswer(),
+                    saved.category(),
+                    Timestamp.from(now)
+            ));
+            return saved;
+        } catch (Exception exception) {
+            throw new IllegalStateException("新增 RAG 评测问题失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    public RagEvalQuestion updateQuestion(String datasetId, String questionId, RagEvalQuestion question) {
+        ensureDatasetExists(datasetId);
+        validateQuestion(question);
+        RagEvalQuestion updated = new RagEvalQuestion(questionId, question.question(), question.expectedChunkIds(), question.answerKeywords(), question.expectedAnswer(), question.category());
+        try {
+            int rows = mapper.updateQuestion(
+                    datasetId,
+                    questionId,
+                    updated.question(),
+                    writeJson(updated.expectedChunkIds()),
+                    writeJson(updated.answerKeywords()),
+                    updated.expectedAnswer(),
+                    updated.category()
+            );
+            if (rows == 0) {
+                throw new IllegalArgumentException("评测问题不存在。");
+            }
+            return updated;
+        } catch (IllegalArgumentException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new IllegalStateException("更新 RAG 评测问题失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    public void deleteQuestion(String datasetId, String questionId) {
+        ensureDatasetExists(datasetId);
+        try {
+            int rows = mapper.deleteQuestion(datasetId, questionId);
+            if (rows == 0) {
+                throw new IllegalArgumentException("评测问题不存在。");
+            }
+        } catch (IllegalArgumentException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new IllegalStateException("删除 RAG 评测问题失败：" + exception.getMessage(), exception);
         }
     }
 
@@ -302,18 +366,45 @@ public class RagMysql {
     }
 
     private Map<String, Object> metrics(RagEvaluationResult result) {
-        return Map.of(
-                "total", result.total(),
-                "hitRateAtK", result.hitRateAtK(),
-                "recallAtK", result.recallAtK(),
-                "mrr", result.mrr(),
-                "contextPrecision", result.contextPrecision(),
-                "contextRecall", result.contextRecall(),
-                "answerRelevancy", result.answerRelevancy(),
-                "faithfulness", result.faithfulness(),
-                "hallucinationRate", result.hallucinationRate(),
-                "refusalRate", result.refusalRate()
-        );
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("total", result.total());
+        values.put("hitRateAtK", result.hitRateAtK());
+        values.put("recallAtK", result.recallAtK());
+        values.put("mrr", result.mrr());
+        values.put("contextPrecision", result.contextPrecision());
+        values.put("contextRecall", result.contextRecall());
+        values.put("answerRelevancy", result.answerRelevancy());
+        values.put("faithfulness", result.faithfulness());
+        values.put("hallucinationRate", result.hallucinationRate());
+        values.put("refusalRate", result.refusalRate());
+        values.put("passed", result.passed());
+        values.put("failureReasons", result.failureReasons());
+        values.put("thresholds", result.thresholds());
+        values.put("diagnosis", result.diagnosis());
+        values.put("strategyVersion", result.strategyVersion());
+        values.put("sampleSizeWarning", result.sampleSizeWarning());
+        return Map.copyOf(values);
+    }
+
+    private void validateQuestion(RagEvalQuestion question) {
+        if (question == null || question.question() == null || question.question().isBlank()) {
+            throw new IllegalArgumentException("评测问题不能为空。");
+        }
+    }
+
+    private void ensureDatasetExists(String datasetId) {
+        if (datasetId == null || datasetId.isBlank()) {
+            throw new IllegalArgumentException("评测集不存在。");
+        }
+        try {
+            if (mapper.datasetCount(datasetId) <= 0) {
+                throw new IllegalArgumentException("评测集不存在。");
+            }
+        } catch (IllegalArgumentException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new IllegalStateException("校验 RAG 评测集失败：" + exception.getMessage(), exception);
+        }
     }
 
     private void initSchema() {

@@ -30,10 +30,15 @@ public record LongTermMemoryRecord(
         String sourceMessageId,
         String sourceType,
         int accessCount,
+        Instant lastAccessTime,
+        Instant expireTime,
+        Long replacedBy,
+        int version,
+        String metadata,
         Instant createTime,
         Instant updateTime
 ) {
     public LongTermMemoryView view() {
-        return new LongTermMemoryView(id, memoryType, content, summary, importanceScore, confidenceScore, status, scopeType, scopeId, sourceSessionId, accessCount, createTime, updateTime);
+        return new LongTermMemoryView(id, memoryType, content, summary, importanceScore, confidenceScore, status, scopeType, scopeId, sourceSessionId, accessCount, lastAccessTime, expireTime, replacedBy, version, metadata, createTime, updateTime);
     }
 }

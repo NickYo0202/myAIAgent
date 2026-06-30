@@ -93,11 +93,29 @@ public interface RagMapper {
             """)
     public void insertQuestions(@Param("questions") List<RagEvalQuestionRow> questions);
 
+    @Insert("INSERT INTO rag_eval_question(id,dataset_id,question,expected_doc_id,expected_chunk_ids,answer_keywords,expected_answer,category,create_time) VALUES(#{id},#{datasetId},#{question},#{expectedDocId},#{expectedChunkIdsJson},#{answerKeywordsJson},#{expectedAnswer},#{category},#{createTime})")
+    public void insertQuestion(RagEvalQuestionRow question);
+
     @Select("SELECT d.id,d.kb_id,d.name,d.description,d.create_time,COUNT(q.id) question_count FROM rag_eval_dataset d LEFT JOIN rag_eval_question q ON d.id=q.dataset_id GROUP BY d.id,d.kb_id,d.name,d.description,d.create_time ORDER BY d.create_time DESC")
     public List<Map<String, Object>> datasets();
 
-    @Select("SELECT question,expected_chunk_ids,answer_keywords,expected_answer,category FROM rag_eval_question WHERE dataset_id=#{datasetId} ORDER BY create_time ASC")
+    @Select("SELECT COUNT(*) FROM rag_eval_dataset WHERE id=#{datasetId}")
+    public int datasetCount(@Param("datasetId") String datasetId);
+
+    @Select("SELECT id,question,expected_chunk_ids,answer_keywords,expected_answer,category FROM rag_eval_question WHERE dataset_id=#{datasetId} ORDER BY create_time ASC")
     public List<Map<String, Object>> questions(@Param("datasetId") String datasetId);
+
+    @Update("UPDATE rag_eval_question SET question=#{question}, expected_chunk_ids=#{expectedChunkIdsJson}, answer_keywords=#{answerKeywordsJson}, expected_answer=#{expectedAnswer}, category=#{category} WHERE dataset_id=#{datasetId} AND id=#{questionId}")
+    public int updateQuestion(@Param("datasetId") String datasetId,
+                              @Param("questionId") String questionId,
+                              @Param("question") String question,
+                              @Param("expectedChunkIdsJson") String expectedChunkIdsJson,
+                              @Param("answerKeywordsJson") String answerKeywordsJson,
+                              @Param("expectedAnswer") String expectedAnswer,
+                              @Param("category") String category);
+
+    @Delete("DELETE FROM rag_eval_question WHERE dataset_id=#{datasetId} AND id=#{questionId}")
+    public int deleteQuestion(@Param("datasetId") String datasetId, @Param("questionId") String questionId);
 
     @Insert("INSERT INTO rag_eval_run(id,dataset_id,kb_id,name,status,config,metrics,create_time,start_time,end_time) VALUES(#{id},#{datasetId},#{kbId},#{name},#{status},#{configJson},#{metricsJson},#{createTime},#{startTime},#{endTime})")
     public void insertRun(RagEvalRunRow run);

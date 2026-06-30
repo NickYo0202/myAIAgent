@@ -154,7 +154,11 @@
             <section class="eval-runs">
               <div class="section-head">
                 <h3>评测运行</h3>
-                <button id="run-eval" class="secondary-button" type="button">启动评测</button>
+                <div class="button-row">
+                  <button id="compare-eval" class="secondary-button" type="button">对比最近两次</button>
+                  <button id="run-eval" class="secondary-button" type="button">启动评测</button>
+                  <button id="run-formal-eval" class="secondary-button" type="button">正式评测</button>
+                </div>
               </div>
               <div id="eval-run-list" class="document-list"></div>
             </section>
@@ -165,6 +169,30 @@
                 <span id="eval-run-status" class="subtle-text">未选择运行</span>
               </div>
               <div id="eval-metrics" class="metric-grid"></div>
+              <form id="eval-question-form" class="tool-form eval-question-form">
+                <input id="eval-question-id" type="hidden" />
+                <label>
+                  问题样本
+                  <input id="eval-question-text" placeholder="例如：候选人的项目经历有哪些？" />
+                </label>
+                <label>
+                  标准答案
+                  <input id="eval-question-answer" placeholder="可选，填写 expected answer" />
+                </label>
+                <label>
+                  期望 Chunk
+                  <input id="eval-question-chunks" placeholder="c1, c2" />
+                </label>
+                <label>
+                  关键词 / 分类
+                  <input id="eval-question-keywords" placeholder="关键词用逗号分隔，分类可写在最后" />
+                </label>
+                <div class="button-row">
+                  <button type="submit">保存样本</button>
+                  <button id="reset-eval-question" class="secondary-button" type="button">清空</button>
+                  <button id="delete-eval-question" class="danger-button" type="button" disabled>删除</button>
+                </div>
+              </form>
               <div id="eval-output" class="answer-box">上传或选择评测集后启动评测。</div>
             </section>
           </div>
@@ -204,8 +232,12 @@
             <section class="memory-settings">
               <div class="section-head">
                 <h3>记忆设置</h3>
-                <button id="refresh-memory" class="secondary-button" type="button">刷新</button>
+                <div class="button-row">
+                  <button id="run-memory-lifecycle" class="secondary-button" type="button">生命周期清理</button>
+                  <button id="refresh-memory" class="secondary-button" type="button">刷新</button>
+                </div>
               </div>
+              <div id="memory-metrics" class="metric-grid"></div>
               <label class="toggle-row">
                 <input id="memory-write-toggle" type="checkbox" />
                 允许写入长期记忆

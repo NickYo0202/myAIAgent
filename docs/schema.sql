@@ -63,16 +63,52 @@ CREATE TABLE knowledge_chunk (
 );
 
 CREATE TABLE user_memory (
-  id BIGINT PRIMARY KEY,
-  user_id BIGINT NOT NULL,
-  memory_type VARCHAR(64),
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id VARCHAR(128) NOT NULL,
+  memory_type VARCHAR(64) NOT NULL,
   content TEXT NOT NULL,
+  summary VARCHAR(512),
   vector_id VARCHAR(128),
-  importance_score DECIMAL(5, 2) DEFAULT 0,
-  source_session_id BIGINT,
-  source_message_id BIGINT,
-  create_time DATETIME,
-  update_time DATETIME
+  collection_name VARCHAR(128),
+  importance_score DOUBLE DEFAULT 0,
+  confidence_score DOUBLE DEFAULT 0,
+  status VARCHAR(32) DEFAULT 'ACTIVE',
+  scope_type VARCHAR(32) DEFAULT 'USER',
+  scope_id VARCHAR(128) DEFAULT 'default',
+  source_session_id VARCHAR(128),
+  source_message_id VARCHAR(128),
+  source_type VARCHAR(64),
+  access_count INT DEFAULT 0,
+  last_access_time DATETIME,
+  expire_time DATETIME,
+  replaced_by BIGINT,
+  version INT DEFAULT 1,
+  metadata JSON,
+  create_time DATETIME NOT NULL,
+  update_time DATETIME NOT NULL,
+  INDEX idx_user_status(user_id, status),
+  INDEX idx_user_type_status(user_id, memory_type, status),
+  INDEX idx_scope_status(scope_type, scope_id, status),
+  INDEX idx_vector_id(vector_id)
+);
+
+CREATE TABLE user_memory_log (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  memory_id BIGINT,
+  action VARCHAR(64) NOT NULL,
+  operator VARCHAR(64),
+  before_content TEXT,
+  after_content TEXT,
+  create_time DATETIME NOT NULL,
+  INDEX idx_memory_log_memory(memory_id)
+);
+
+CREATE TABLE user_memory_setting (
+  user_id VARCHAR(128) PRIMARY KEY,
+  enable_write BOOLEAN NOT NULL DEFAULT TRUE,
+  enable_recall BOOLEAN NOT NULL DEFAULT TRUE,
+  create_time DATETIME NOT NULL,
+  update_time DATETIME NOT NULL
 );
 
 CREATE TABLE agent_tool_call_run (
@@ -142,6 +178,12 @@ CREATE TABLE rag_eval_run (
   end_time DATETIME,
   INDEX idx_dataset_id(dataset_id)
 );
+
+-- rag_eval_run.metrics JSON includes:
+-- total, hitRateAtK, recallAtK, mrr, contextPrecision, contextRecall,
+-- answerRelevancy, faithfulness, hallucinationRate, refusalRate,
+-- passed, failureReasons, thresholds, diagnosis, strategyVersion,
+-- sampleSizeWarning.
 
 CREATE TABLE rag_eval_run_item (
   id VARCHAR(64) PRIMARY KEY,

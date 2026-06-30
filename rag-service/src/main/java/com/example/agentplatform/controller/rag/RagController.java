@@ -12,7 +12,9 @@ import com.example.agentplatform.domain.rag.RagEvalDataset;
 import com.example.agentplatform.domain.rag.RagEvalQuestion;
 import com.example.agentplatform.domain.rag.RagEvaluationResult;
 import com.example.agentplatform.domain.rag.RagEvalRun;
+import com.example.agentplatform.domain.rag.RagEvalRunComparison;
 import com.example.agentplatform.domain.rag.RagEvalRunItem;
+import com.example.agentplatform.domain.rag.RagEvalTrend;
 import com.example.agentplatform.service.rag.ContextCompressor;
 import com.example.agentplatform.service.rag.KnowledgeBase;
 import com.example.agentplatform.service.rag.RagAnswerGenerator;
@@ -25,6 +27,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -132,6 +135,26 @@ public class RagController {
         return ApiResponse.success(knowledgeBase().datasetQuestions(datasetId));
     }
 
+    @PostMapping("/eval/datasets/{datasetId}/questions")
+    public ApiResponse<RagEvalQuestion> addDatasetQuestion(@PathVariable String datasetId,
+                                                           @RequestBody RagEvalQuestion question) {
+        return ApiResponse.success(knowledgeBase().addDatasetQuestion(datasetId, question));
+    }
+
+    @PutMapping("/eval/datasets/{datasetId}/questions/{questionId}")
+    public ApiResponse<RagEvalQuestion> updateDatasetQuestion(@PathVariable String datasetId,
+                                                              @PathVariable String questionId,
+                                                              @RequestBody RagEvalQuestion question) {
+        return ApiResponse.success(knowledgeBase().updateDatasetQuestion(datasetId, questionId, question));
+    }
+
+    @DeleteMapping("/eval/datasets/{datasetId}/questions/{questionId}")
+    public ApiResponse<Void> deleteDatasetQuestion(@PathVariable String datasetId,
+                                                   @PathVariable String questionId) {
+        knowledgeBase().deleteDatasetQuestion(datasetId, questionId);
+        return ApiResponse.success(null);
+    }
+
     @PostMapping("/eval/datasets/upload")
     public ApiResponse<RagEvalDataset> uploadDataset(@RequestParam("file") MultipartFile file,
                                                      @RequestParam(value = "kbId", defaultValue = "default") String kbId,
@@ -156,6 +179,18 @@ public class RagController {
     @GetMapping("/eval/runs")
     public ApiResponse<List<RagEvalRun>> evalRuns() {
         return ApiResponse.success(knowledgeBase().evaluationRuns());
+    }
+
+    @GetMapping("/eval/runs/compare")
+    public ApiResponse<RagEvalRunComparison> compareEvalRuns(@RequestParam String leftRunId,
+                                                             @RequestParam String rightRunId) {
+        return ApiResponse.success(knowledgeBase().compareEvaluationRuns(leftRunId, rightRunId));
+    }
+
+    @GetMapping("/eval/trends")
+    public ApiResponse<RagEvalTrend> evalTrends(@RequestParam(value = "datasetId", required = false) String datasetId,
+                                                @RequestParam(value = "limit", defaultValue = "20") int limit) {
+        return ApiResponse.success(knowledgeBase().evaluationTrends(datasetId, limit));
     }
 
     @GetMapping("/eval/runs/{runId}")

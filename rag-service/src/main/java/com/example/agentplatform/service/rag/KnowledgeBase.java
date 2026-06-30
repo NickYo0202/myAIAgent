@@ -159,16 +159,23 @@ public class KnowledgeBase {
             throw new IllegalArgumentException("评测集 ID 不能为空。");
         }
         String kbId = blankToDefault(request.kbId(), "default");
+        List<RagEvalQuestion> questions = evalCatalog.questions(datasetId);
+        boolean formal = Boolean.TRUE.equals(request.formal());
+        boolean sampleSizeWarning = questions.size() < 50;
+        if (formal && sampleSizeWarning) {
+            throw new IllegalArgumentException("正式评测要求评测集不少于 50 条样本。");
+        }
         Map<String, Object> config = Map.of(
                 "vectorTopN", positiveOrDefault(request.vectorTopN(), 20),
                 "keywordTopN", positiveOrDefault(request.keywordTopN(), 20),
-                "finalTopK", positiveOrDefault(request.finalTopK(), 5)
+                "finalTopK", positiveOrDefault(request.finalTopK(), 5),
+                "formal", formal,
+                "sampleSizeWarning", sampleSizeWarning
         );
         RagEvalRun run = evalCatalog.createRun(datasetId, kbId, blankToDefault(request.name(), "RAG 评测运行"), config);
         try {
-            List<RagEvalQuestion> questions = evalCatalog.questions(datasetId);
             RagEvaluationRequest evaluationRequest = new RagEvaluationRequest(kbId, datasetId, request.vectorTopN(), request.keywordTopN(), request.finalTopK(), questions);
-            RagEvaluationResult result = evaluate(evaluationRequest);
+            RagEvaluationResult result = evaluate(evaluationRequest).withSampleSizeWarning(sampleSizeWarning);
             List<RagEvalRunItem> runItems = new ArrayList<>();
             for (RagEvaluationItem item : result.items()) {
                 RagEvalQuestion question = questions.stream()
@@ -214,6 +221,14 @@ public class KnowledgeBase {
         return evalCatalog.runItems(runId);
     }
 
+    public RagEvalRunComparison compareEvaluationRuns(String leftRunId, String rightRunId) {
+        return evalCatalog.compareRuns(leftRunId, rightRunId);
+    }
+
+    public RagEvalTrend evaluationTrends(String datasetId, int limit) {
+        return evalCatalog.trends(datasetId, limit);
+    }
+
     private RagEvaluationResult summarizeEvaluation(List<RagEvaluationItem> items) {
         int total = items.size();
         if (total == 0) {
@@ -249,6 +264,18 @@ public class KnowledgeBase {
 
     public List<RagEvalQuestion> datasetQuestions(String datasetId) {
         return evalCatalog.questions(datasetId);
+    }
+
+    public RagEvalQuestion addDatasetQuestion(String datasetId, RagEvalQuestion question) {
+        return evalCatalog.addQuestion(datasetId, question);
+    }
+
+    public RagEvalQuestion updateDatasetQuestion(String datasetId, String questionId, RagEvalQuestion question) {
+        return evalCatalog.updateQuestion(datasetId, questionId, question);
+    }
+
+    public void deleteDatasetQuestion(String datasetId, String questionId) {
+        evalCatalog.deleteQuestion(datasetId, questionId);
     }
 
     public List<KnowledgeChunk> search(String question, int topK) {

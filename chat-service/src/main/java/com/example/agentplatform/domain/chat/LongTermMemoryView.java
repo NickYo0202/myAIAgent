@@ -25,6 +25,11 @@ public record LongTermMemoryView(
         String scopeId,
         String sourceSessionId,
         int accessCount,
+        Instant lastAccessTime,
+        Instant expireTime,
+        Long replacedBy,
+        int version,
+        String metadata,
         Instant createTime,
         Instant updateTime
 ) {

@@ -693,8 +693,16 @@ const evalRunList = document.querySelector("#eval-run-list");
 const evalOutput = document.querySelector("#eval-output");
 const evalMetrics = document.querySelector("#eval-metrics");
 const evalRunStatus = document.querySelector("#eval-run-status");
+const evalQuestionForm = document.querySelector("#eval-question-form");
+const evalQuestionId = document.querySelector("#eval-question-id");
+const evalQuestionText = document.querySelector("#eval-question-text");
+const evalQuestionAnswer = document.querySelector("#eval-question-answer");
+const evalQuestionChunks = document.querySelector("#eval-question-chunks");
+const evalQuestionKeywords = document.querySelector("#eval-question-keywords");
+const deleteEvalQuestionButton = document.querySelector("#delete-eval-question");
 let selectedEvalDatasetId = null;
 let selectedEvalRunId = null;
+let currentEvalQuestions = [];
 
 function renderEvalDatasets(datasets = []) {
   if (!datasets.length) {
@@ -723,7 +731,7 @@ function renderEvalRuns(runs = []) {
     <article class="document-item ${run.runId === selectedEvalRunId ? "selected" : ""}" data-eval-run="${escapeHtml(run.runId)}">
       <div class="document-main">
         <strong>${escapeHtml(run.name)}</strong>
-        <span>${escapeHtml(run.status)} · hit ${formatMetric(run.metrics?.hitRateAtK)} · faithful ${formatMetric(run.metrics?.faithfulness)}</span>
+        <span>${escapeHtml(run.status)} · ${run.metrics?.passed ? "达标" : "未达标"} · hit ${formatMetric(run.metrics?.hitRateAtK)} · faithful ${formatMetric(run.metrics?.faithfulness)}</span>
       </div>
     </article>
   `).join("");
@@ -752,23 +760,52 @@ function renderEvalMetrics(run = null) {
     ["Faithfulness", metrics.faithfulness],
     ["Hallucination", metrics.hallucinationRate],
     ["Refusal", metrics.refusalRate],
+    ["Passed", metrics.passed ? 1 : 0],
+    ["Sample Warn", metrics.sampleSizeWarning ? 1 : 0],
   ];
   evalMetrics.innerHTML = entries.map(([label, value]) => `
     <div class="metric-item">
       <span>${escapeHtml(label)}</span>
-      <strong>${label === "Total" ? Number(value || 0) : formatMetric(value)}</strong>
+      <strong>${label === "Total" ? Number(value || 0) : (label === "Passed" || label === "Sample Warn") ? (value ? "YES" : "NO") : formatMetric(value)}</strong>
     </div>
   `).join("");
 }
 
+function renderEvalRunSummary(run, items = [], extra = "") {
+  const metrics = run.metrics || {};
+  const diagnosis = metrics.diagnosis || [];
+  const failures = metrics.failureReasons || [];
+  const thresholds = metrics.thresholds || {};
+  const thresholdText = Object.entries(thresholds).map(([key, value]) => `${key} >= ${formatMetric(value)}`).join(" / ");
+  evalOutput.innerHTML = `
+    <article class="source-item">
+      <strong>${metrics.passed ? "评测达标" : "评测未达标"} · ${escapeHtml(run.name || run.runId)}</strong>
+      <span>strategy ${escapeHtml(metrics.strategyVersion || "rag-eval-v1")} · total ${Number(metrics.total || 0)}</span>
+      ${metrics.sampleSizeWarning ? "<p>样本数少于 50 条，当前结果仅作为调试参考。</p>" : ""}
+      ${thresholdText ? `<p>阈值：${escapeHtml(thresholdText)}</p>` : ""}
+      <p>${escapeHtml(diagnosis.length ? diagnosis.join(" / ") : "暂无诊断问题。")}</p>
+      ${failures.length ? `<p>${escapeHtml(failures.join("；"))}</p>` : ""}
+    </article>
+    ${extra}
+    ${items.map((item) => `
+      <article class="source-item">
+        <strong>${escapeHtml(item.question)}</strong>
+        <span>hit ${item.hit ? "Y" : "N"} · rank ${item.firstRank || "-"} · precision ${formatMetric(item.contextPrecision)} · recall ${formatMetric(item.contextRecall)} · relevancy ${formatMetric(item.answerRelevancy)} · faith ${formatMetric(item.faithfulness)}</span>
+        <p>${escapeHtml(item.answer || "")}</p>
+      </article>
+    `).join("")}
+  `;
+}
+
 function renderEvalQuestions(questions = []) {
   renderEvalMetrics(null);
+  currentEvalQuestions = questions;
   if (!questions.length) {
     evalOutput.textContent = "该评测集暂无问题。";
     return;
   }
   evalOutput.innerHTML = questions.map((question) => `
-    <article class="source-item">
+    <article class="source-item" data-eval-question="${escapeHtml(question.questionId || "")}">
       <strong>${escapeHtml(question.question)}</strong>
       <span>${escapeHtml(question.category || "未分类")} · expected chunks ${(question.expectedChunkIds || []).map(escapeHtml).join(", ") || "-"}</span>
       <p>${escapeHtml(question.expectedAnswer || (question.answerKeywords || []).join(", ") || "未设置 expected answer / keywords")}</p>
@@ -790,6 +827,55 @@ function renderEvalItems(items = []) {
   `).join("");
 }
 
+function renderEvalTrend(trend) {
+  const points = trend?.points || [];
+  if (!points.length) {
+    return '<article class="source-item"><strong>趋势</strong><p>暂无历史趋势。</p></article>';
+  }
+  return `
+    <article class="source-item">
+      <strong>最近趋势</strong>
+      ${points.slice(0, 5).map((point) => {
+        const metrics = point.metrics || {};
+        return `<p>${escapeHtml(point.name || point.runId)} · ${point.passed ? "达标" : "未达标"} · faith ${formatMetric(metrics.faithfulness)} · rel ${formatMetric(metrics.answerRelevancy)} · ${formatTime(point.endTime || point.createTime)}</p>`;
+      }).join("")}
+    </article>
+  `;
+}
+
+function splitList(value) {
+  return String(value || "")
+    .split(/[;,，；]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function resetEvalQuestionForm() {
+  evalQuestionId.value = "";
+  evalQuestionText.value = "";
+  evalQuestionAnswer.value = "";
+  evalQuestionChunks.value = "";
+  evalQuestionKeywords.value = "";
+  deleteEvalQuestionButton.disabled = true;
+}
+
+function fillEvalQuestionForm(question) {
+  evalQuestionId.value = question.questionId || "";
+  evalQuestionText.value = question.question || "";
+  evalQuestionAnswer.value = question.expectedAnswer || "";
+  evalQuestionChunks.value = (question.expectedChunkIds || []).join(", ");
+  const keywords = [...(question.answerKeywords || [])];
+  if (question.category) keywords.push(question.category);
+  evalQuestionKeywords.value = keywords.join(", ");
+  deleteEvalQuestionButton.disabled = !question.questionId;
+}
+
+async function loadEvalQuestions(datasetId) {
+  const questions = await requestJson(`/api/rag/eval/datasets/${encodeURIComponent(datasetId)}/questions`, {headers: {}});
+  renderEvalQuestions(questions);
+  return questions;
+}
+
 async function loadEvaluation() {
   const [datasets, runs] = await Promise.all([
     requestJson("/api/rag/eval/datasets", {headers: {}}),
@@ -809,8 +895,75 @@ evalDatasetList.addEventListener("click", async (event) => {
   if (!item) return;
   selectedEvalDatasetId = item.dataset.evalDataset;
   await loadEvaluation();
-  const questions = await requestJson(`/api/rag/eval/datasets/${encodeURIComponent(selectedEvalDatasetId)}/questions`, {headers: {}});
-  renderEvalQuestions(questions);
+  resetEvalQuestionForm();
+  await loadEvalQuestions(selectedEvalDatasetId);
+});
+
+evalOutput.addEventListener("click", (event) => {
+  const item = event.target.closest("[data-eval-question]");
+  if (!item) return;
+  const question = currentEvalQuestions.find((candidate) => candidate.questionId === item.dataset.evalQuestion);
+  if (question) {
+    fillEvalQuestionForm(question);
+  }
+});
+
+evalQuestionForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!selectedEvalDatasetId) {
+    evalOutput.textContent = "请先选择评测集。";
+    return;
+  }
+  const text = evalQuestionText.value.trim();
+  if (!text) {
+    evalOutput.textContent = "问题样本不能为空。";
+    return;
+  }
+  const keywordValues = splitList(evalQuestionKeywords.value);
+  const category = keywordValues.length > 1 ? keywordValues.at(-1) : "";
+  const answerKeywords = category ? keywordValues.slice(0, -1) : keywordValues;
+  const payload = {
+    question: text,
+    expectedAnswer: evalQuestionAnswer.value.trim(),
+    expectedChunkIds: splitList(evalQuestionChunks.value),
+    answerKeywords,
+    category,
+  };
+  const questionId = evalQuestionId.value.trim();
+  setStatus("保存样本中", "busy");
+  try {
+    await requestJson(questionId
+      ? `/api/rag/eval/datasets/${encodeURIComponent(selectedEvalDatasetId)}/questions/${encodeURIComponent(questionId)}`
+      : `/api/rag/eval/datasets/${encodeURIComponent(selectedEvalDatasetId)}/questions`, {
+      method: questionId ? "PUT" : "POST",
+      body: JSON.stringify(payload),
+    });
+    resetEvalQuestionForm();
+    await loadEvaluation();
+    await loadEvalQuestions(selectedEvalDatasetId);
+    setStatus("已保存", "ok");
+  } catch (error) {
+    evalOutput.textContent = `保存样本失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+});
+
+document.querySelector("#reset-eval-question").addEventListener("click", resetEvalQuestionForm);
+
+deleteEvalQuestionButton.addEventListener("click", async () => {
+  const questionId = evalQuestionId.value.trim();
+  if (!selectedEvalDatasetId || !questionId) return;
+  setStatus("删除样本中", "busy");
+  try {
+    await requestJson(`/api/rag/eval/datasets/${encodeURIComponent(selectedEvalDatasetId)}/questions/${encodeURIComponent(questionId)}`, {method: "DELETE"});
+    resetEvalQuestionForm();
+    await loadEvaluation();
+    await loadEvalQuestions(selectedEvalDatasetId);
+    setStatus("已删除", "ok");
+  } catch (error) {
+    evalOutput.textContent = `删除样本失败：${error.message}`;
+    setStatus("失败", "error");
+  }
 });
 
 evalRunList.addEventListener("click", async (event) => {
@@ -823,7 +976,7 @@ evalRunList.addEventListener("click", async (event) => {
     requestJson(`/api/rag/eval/runs/${encodeURIComponent(selectedEvalRunId)}/items`, {headers: {}}),
   ]);
   renderEvalMetrics(run);
-  renderEvalItems(items);
+  renderEvalRunSummary(run, items);
 });
 
 document.querySelector("#refresh-eval").addEventListener("click", async () => {
@@ -864,33 +1017,109 @@ document.querySelector("#eval-upload-form").addEventListener("submit", async (ev
   }
 });
 
-document.querySelector("#run-eval").addEventListener("click", async () => {
+async function runEvaluation(formal = false) {
   if (!selectedEvalDatasetId) {
     evalOutput.textContent = "请先选择评测集。";
     return;
   }
-  setStatus("评测中", "busy");
+  setStatus(formal ? "正式评测中" : "评测中", "busy");
   try {
     const run = await requestJson("/api/rag/eval/runs", {
       method: "POST",
-      body: JSON.stringify({datasetId: selectedEvalDatasetId, kbId: "default", name: `评测 ${formatTime()}`, vectorTopN: 20, keywordTopN: 20, finalTopK: 5}),
+      body: JSON.stringify({
+        datasetId: selectedEvalDatasetId,
+        kbId: "default",
+        name: `${formal ? "正式评测" : "评测"} ${formatTime()}`,
+        vectorTopN: 20,
+        keywordTopN: 20,
+        finalTopK: 5,
+        formal,
+      }),
     });
     selectedEvalRunId = run.runId;
     await loadEvaluation();
     renderEvalMetrics(run);
-    const items = await requestJson(`/api/rag/eval/runs/${encodeURIComponent(run.runId)}/items`, {headers: {}});
-    renderEvalItems(items);
+    const [freshRun, items, trend] = await Promise.all([
+      requestJson(`/api/rag/eval/runs/${encodeURIComponent(run.runId)}`, {headers: {}}),
+      requestJson(`/api/rag/eval/runs/${encodeURIComponent(run.runId)}/items`, {headers: {}}),
+      requestJson(`/api/rag/eval/trends?datasetId=${encodeURIComponent(selectedEvalDatasetId)}&limit=5`, {headers: {}}),
+    ]);
+    renderEvalMetrics(freshRun);
+    renderEvalRunSummary(freshRun, items, renderEvalTrend(trend));
     setStatus("完成", "ok");
   } catch (error) {
     evalOutput.textContent = `评测失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+}
+
+document.querySelector("#run-eval").addEventListener("click", () => runEvaluation(false));
+document.querySelector("#run-formal-eval").addEventListener("click", () => runEvaluation(true));
+
+document.querySelector("#compare-eval").addEventListener("click", async () => {
+  setStatus("对比中", "busy");
+  try {
+    const runs = await requestJson("/api/rag/eval/runs", {headers: {}});
+    const scoped = (selectedEvalDatasetId ? runs.filter((run) => run.datasetId === selectedEvalDatasetId) : runs)
+      .filter((run) => run.status === "COMPLETED");
+    if (scoped.length < 2) {
+      evalOutput.textContent = "至少需要两次评测运行才能对比。";
+      setStatus("缺少数据", "error");
+      return;
+    }
+    const [right, left] = scoped;
+    const comparison = await requestJson(`/api/rag/eval/runs/compare?leftRunId=${encodeURIComponent(left.runId)}&rightRunId=${encodeURIComponent(right.runId)}`, {headers: {}});
+    const diffs = comparison.metricDiffs || {};
+    evalOutput.innerHTML = `
+      <article class="source-item">
+        <strong>${comparison.degraded ? "发现退化" : "未发现退化"}</strong>
+        <span>${escapeHtml(comparison.leftRunId)} → ${escapeHtml(comparison.rightRunId)}</span>
+        <p>${escapeHtml((comparison.majorDegradationReasons || []).join("；") || "主要指标未退化。")}</p>
+      </article>
+      ${Object.entries(diffs).map(([key, value]) => `
+        <article class="source-item">
+          <strong>${escapeHtml(key)}</strong>
+          <span>diff ${formatMetric(value)}</span>
+        </article>
+      `).join("")}
+    `;
+    setStatus("完成", "ok");
+  } catch (error) {
+    evalOutput.textContent = `对比失败：${error.message}`;
     setStatus("失败", "error");
   }
 });
 
 const memoryList = document.querySelector("#memory-list");
 const memoryOutput = document.querySelector("#memory-output");
+const memoryMetrics = document.querySelector("#memory-metrics");
 const memoryWriteToggle = document.querySelector("#memory-write-toggle");
 const memoryRecallToggle = document.querySelector("#memory-recall-toggle");
+
+function renderMemoryMetrics(metrics = {}) {
+  const statusCounts = metrics.statusCounts || {};
+  const actionCounts = metrics.actionCounts || {};
+  const entries = [
+    ["Total", metrics.totalCount],
+    ["ACTIVE", statusCounts.ACTIVE],
+    ["DECAY", statusCounts.DECAY],
+    ["EXPIRED", statusCounts.EXPIRED],
+    ["DELETED", statusCounts.DELETED],
+    ["Recall Hits", metrics.recallHitCount],
+    ["Utilization", metrics.utilizationRate],
+    ["MERGE", actionCounts.MERGE_REPLACED || actionCounts.MERGE_NEW_VERSION || actionCounts.MERGE || actionCounts.MERGE_REPLACE],
+    ["CONFLICT", metrics.conflictResolvedCount || actionCounts.CONFLICT_RESOLVED],
+    ["Conflict Rate", metrics.conflictRate],
+    ["Expired", metrics.expiredCount],
+    ["Deleted", metrics.deletedCount],
+  ];
+  memoryMetrics.innerHTML = entries.map(([label, value]) => `
+    <div class="metric-item">
+      <span>${escapeHtml(label)}</span>
+      <strong>${Number(value || 0)}</strong>
+    </div>
+  `).join("");
+}
 
 function renderMemoryList(items = []) {
   if (!items.length) {
@@ -903,8 +1132,10 @@ function renderMemoryList(items = []) {
         <div class="memory-main">
           <strong>${escapeHtml(item.memoryType)} · #${item.memoryId}</strong>
           <p>${escapeHtml(item.content)}</p>
-          <span>${escapeHtml(item.status)} · importance ${Number(item.importanceScore || 0).toFixed(2)} · ${formatTime(item.updateTime)}</span>
+          <span>${escapeHtml(item.status)} · importance ${Number(item.importanceScore || 0).toFixed(2)} · confidence ${Number(item.confidenceScore || 0).toFixed(2)} · access ${Number(item.accessCount || 0)}</span>
+          <span>last ${formatTime(item.lastAccessTime || item.updateTime)} · expire ${item.expireTime ? formatTime(item.expireTime) : "-"}</span>
         </div>
+        <button class="icon-button" type="button" data-memory-logs="${item.memoryId}">日志</button>
         <button class="icon-button danger-button" type="button" data-delete-memory="${item.memoryId}">删除</button>
       </article>
     `)
@@ -928,11 +1159,13 @@ function renderMemoryHits(items = []) {
 }
 
 async function loadMemory() {
-  const [items, settings] = await Promise.all([
+  const [items, settings, metrics] = await Promise.all([
     requestJson("/api/memory/list", {headers: {}}),
     requestJson("/api/memory/settings", {headers: {}}),
+    requestJson("/api/memory/metrics", {headers: {}}),
   ]);
   renderMemoryList(items);
+  renderMemoryMetrics(metrics);
   memoryWriteToggle.checked = Boolean(settings.enableWrite);
   memoryRecallToggle.checked = Boolean(settings.enableRecall);
 }
@@ -989,6 +1222,26 @@ document.querySelector("#memory-search-form").addEventListener("submit", async (
 });
 
 memoryList.addEventListener("click", async (event) => {
+  const logButton = event.target.closest("[data-memory-logs]");
+  if (logButton) {
+    const memoryId = logButton.dataset.memoryLogs;
+    setStatus("加载日志", "busy");
+    try {
+      const logs = await requestJson(`/api/memory/logs?memoryId=${encodeURIComponent(memoryId)}`, {headers: {}});
+      memoryOutput.innerHTML = logs.length ? logs.map((log) => `
+        <article class="source-item">
+          <strong>${escapeHtml(log.action)} · #${log.memoryId}</strong>
+          <span>${escapeHtml(log.operator || "system")} · ${formatTime(log.createTime)}</span>
+          <p>${escapeHtml(log.afterContent || log.beforeContent || "")}</p>
+        </article>
+      `).join("") : `<div class="empty-state">暂无记忆日志。</div>`;
+      setStatus("完成", "ok");
+    } catch (error) {
+      memoryOutput.textContent = `日志加载失败：${error.message}`;
+      setStatus("失败", "error");
+    }
+    return;
+  }
   const button = event.target.closest("[data-delete-memory]");
   if (!button) return;
   const memoryId = button.dataset.deleteMemory;
@@ -1028,6 +1281,19 @@ document.querySelector("#clear-memory").addEventListener("click", async () => {
     setStatus("已清空", "ok");
   } catch (error) {
     memoryOutput.textContent = `清空失败：${error.message}`;
+    setStatus("失败", "error");
+  }
+});
+
+document.querySelector("#run-memory-lifecycle").addEventListener("click", async () => {
+  setStatus("清理中", "busy");
+  try {
+    const result = await requestJson("/api/memory/lifecycle/run", {method: "POST"});
+    await loadMemory();
+    memoryOutput.textContent = `生命周期清理完成：衰减 ${result.decayed || 0} 条，过期 ${result.expired || 0} 条。`;
+    setStatus("完成", "ok");
+  } catch (error) {
+    memoryOutput.textContent = `生命周期清理失败：${error.message}`;
     setStatus("失败", "error");
   }
 });

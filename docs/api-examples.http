@@ -98,7 +98,22 @@ question,expected_chunk_ids,expected_answer,answer_keywords,category
 POST http://localhost:8083/api/rag/eval/runs
 Content-Type: application/json
 
-{"datasetId":"replace-with-dataset-id","kbId":"default","name":"RAG 回归运行","topK":5}
+{"datasetId":"replace-with-dataset-id","kbId":"default","name":"RAG 回归运行","vectorTopN":20,"keywordTopN":20,"finalTopK":5,"formal":false}
+
+### Add RAG evaluation question
+POST http://localhost:8083/api/rag/eval/datasets/replace-with-dataset-id/questions
+Content-Type: application/json
+
+{"question":"候选人的项目经历有哪些？","expectedChunkIds":["chunk-1"],"expectedAnswer":"Nova-Market","answerKeywords":["Nova-Market"],"category":"project"}
+
+### Update RAG evaluation question
+PUT http://localhost:8083/api/rag/eval/datasets/replace-with-dataset-id/questions/replace-with-question-id
+Content-Type: application/json
+
+{"question":"候选人的最新项目是什么？","expectedChunkIds":["chunk-1"],"expectedAnswer":"Nova-Market","answerKeywords":["Nova-Market"],"category":"project"}
+
+### Delete RAG evaluation question
+DELETE http://localhost:8083/api/rag/eval/datasets/replace-with-dataset-id/questions/replace-with-question-id
 
 ### List RAG evaluation runs
 GET http://localhost:8083/api/rag/eval/runs
@@ -108,3 +123,21 @@ GET http://localhost:8083/api/rag/eval/runs/replace-with-run-id
 
 ### List RAG evaluation run items
 GET http://localhost:8083/api/rag/eval/runs/replace-with-run-id/items
+
+### Compare two RAG evaluation runs
+GET http://localhost:8083/api/rag/eval/runs/compare?leftRunId=replace-with-left-run-id&rightRunId=replace-with-right-run-id
+
+### RAG evaluation trends
+GET http://localhost:8083/api/rag/eval/trends?datasetId=replace-with-dataset-id&limit=10
+
+### List long-term memories
+GET http://localhost:8082/api/memory/list
+
+### Long-term memory metrics
+GET http://localhost:8082/api/memory/metrics
+
+### Run long-term memory lifecycle cleanup
+POST http://localhost:8082/api/memory/lifecycle/run
+
+### Query long-term memory logs
+GET http://localhost:8082/api/memory/logs?memoryId=1

@@ -47,6 +47,7 @@ public class LongTermMemoryService {
     private static final List<String> EXPLICIT_SAVE_SIGNALS = List.of("记住", "以后", "后续统一", "从现在开始", "这个项目固定用", "我的偏好是");
     private static final List<String> LONG_TERM_SIGNALS = List.of("我希望", "我想", "优先", "不要", "使用", "项目", "长期", "以后", "统一", "固定", "偏好");
     private static final List<String> SENSITIVE_SIGNALS = List.of("密码", "token", "api key", "apikey", "私钥", "cookie", "身份证", "银行卡");
+    private static final double DECAY_PROMPT_MIN_SCORE = 0.82;
 
     private final LongTermMemoryProperties properties;
     private final LongTermMemoryRepository repository;
@@ -55,6 +56,8 @@ public class LongTermMemoryService {
     private final MemoryExtractor extractor;
     private final MemoryRedisCache redisCache;
     private final Executor memoryExecutor;
+    private final MemoryScorer memoryScorer;
+    private final MemoryMerger memoryMerger;
 
     @Autowired
     public LongTermMemoryService(LongTermMemoryMapper mapper, LongTermMemoryProperties properties, MemoryRedisCache redisCache,
@@ -71,6 +74,8 @@ public class LongTermMemoryService {
         this.embeddingModel = embeddingModel;
         this.vectorStore = vectorStore;
         this.extractor = new MemoryExtractor(properties);
+        this.memoryScorer = new MemoryScorer();
+        this.memoryMerger = new MemoryMerger(memoryScorer, properties.duplicateScore());
     }
 
     private static MemoryEmbeddingModel defaultEmbeddingModel(LongTermMemoryProperties properties) {
@@ -111,54 +116,99 @@ public class LongTermMemoryService {
                 "manual",
                 "{}"
         );
-        return saveCandidate(candidate).view();
+        return saveCandidate(candidate, requestUserId(request == null ? null : request.userId())).view();
     }
 
     public List<LongTermMemoryView> listActive() {
-        return repository.list(properties.defaultUserId(), "ACTIVE").stream().map(LongTermMemoryRecord::view).toList();
+        return listActive(null);
+    }
+
+    public List<LongTermMemoryView> listActive(String userId) {
+        return repository.listAll(resolveUserId(userId)).stream().map(LongTermMemoryRecord::view).toList();
+    }
+
+    public MemoryMetrics metrics() {
+        return metrics(null);
+    }
+
+    public MemoryMetrics metrics(String userId) {
+        return new MemoryMetricsService(repository, resolveUserId(userId)).metrics();
+    }
+
+    public Map<String, Integer> runLifecycle() {
+        return runLifecycle(null);
+    }
+
+    public Map<String, Integer> runLifecycle(String userId) {
+        String owner = resolveUserId(userId);
+        Map<String, Integer> result = new MemoryLifecycleManager(repository, owner).run();
+        if (result.values().stream().anyMatch(count -> count > 0)) {
+            redisCache.incrementVersion(owner);
+        }
+        return result;
+    }
+
+    public List<MemoryLogEntry> logs(long memoryId) {
+        return logs(memoryId, null);
+    }
+
+    public List<MemoryLogEntry> logs(long memoryId, String userId) {
+        return new MemoryMetricsService(repository, resolveUserId(userId)).logs(memoryId);
     }
 
     public List<LongTermMemoryHit> search(LongTermMemorySearchRequest request) {
         String query = request == null ? "" : blankToDefault(request.query(), "");
         int topK = request == null ? properties.topK() : boundedTopK(request.topK());
-        return search(query, topK, properties.minScore());
+        return search(query, topK, properties.minScore(), requestUserId(request == null ? null : request.userId()));
     }
 
     public List<LongTermMemoryHit> search(String query, int topK, double minScore) {
-        if (!properties.enabled() || !settings().enableRecall() || query == null || query.isBlank()) {
+        return search(query, topK, minScore, null);
+    }
+
+    public List<LongTermMemoryHit> search(String query, int topK, double minScore, String userId) {
+        String owner = resolveUserId(userId);
+        if (!properties.enabled() || !settings(owner).enableRecall() || query == null || query.isBlank()) {
             return List.of();
         }
-        Optional<List<LongTermMemoryHit>> cached = redisCache.get(properties.defaultUserId(), query, topK, minScore, properties.defaultScopeType(), properties.defaultScopeId());
+        Optional<List<LongTermMemoryHit>> cached = redisCache.get(owner, query, topK, minScore, properties.defaultScopeType(), properties.defaultScopeId());
         if (cached.isPresent()) {
             return cached.get();
         }
         try {
             MemoryVector queryVector = embeddingModel.embed(query);
-            List<MemoryVectorHit> vectorHits = vectorStore.search(properties.defaultUserId(), properties.defaultScopeType(), properties.defaultScopeId(), queryVector, Math.max(topK * 3, topK));
+            List<MemoryVectorHit> vectorHits = vectorStore.search(owner, properties.defaultScopeType(), properties.defaultScopeId(), queryVector, Math.max(topK * 10, 50));
             List<Long> ids = vectorHits.stream().map(MemoryVectorHit::memoryId).distinct().toList();
             Map<Long, Double> scores = new HashMap<>();
             vectorHits.forEach(hit -> scores.merge(hit.memoryId(), hit.score(), Math::max));
-            List<LongTermMemoryRecord> memories = repository.findActiveByIds(properties.defaultUserId(), ids);
+            List<LongTermMemoryRecord> memories = repository.findRecallableByIds(owner, properties.defaultScopeType(), properties.defaultScopeId(), ids);
             List<LongTermMemoryHit> hits = memories.stream()
                     .map(memory -> {
                         double vectorScore = scores.getOrDefault(memory.id(), 0.0);
-                        double finalScore = vectorScore * 0.75 + memory.importanceScore() * 0.25;
+                        double finalScore = memoryScorer.finalScore(vectorScore, memory);
                         return new LongTermMemoryHit(memory.id(), memory.memoryType(), memory.content(), memory.summary(), vectorScore, memory.importanceScore(), finalScore, memory.createTime());
                     })
                     .filter(hit -> hit.finalScore() >= minScore)
                     .sorted(Comparator.comparingDouble(LongTermMemoryHit::finalScore).reversed())
                     .limit(topK)
                     .toList();
-            repository.touch(hits.stream().map(LongTermMemoryHit::memoryId).toList());
-            redisCache.put(properties.defaultUserId(), query, topK, minScore, properties.defaultScopeType(), properties.defaultScopeId(), hits);
+            repository.touch(owner, hits.stream().map(LongTermMemoryHit::memoryId).toList());
+            hits.forEach(hit -> repository.log(hit.memoryId(), "RECALL_HIT", "system", "{}", "{}"));
+            redisCache.put(owner, query, topK, minScore, properties.defaultScopeType(), properties.defaultScopeId(), hits);
             return hits;
-        } catch (Exception ignored) {
+        } catch (Exception exception) {
+            log.warn("Long-term memory search failed, userId={}, error={}", owner, summarizeException(exception));
             return List.of();
         }
     }
 
     public boolean delete(long memoryId) {
-        boolean deleted = repository.markDeleted(properties.defaultUserId(), memoryId);
+        return delete(memoryId, null);
+    }
+
+    public boolean delete(long memoryId, String userId) {
+        String owner = resolveUserId(userId);
+        boolean deleted = repository.markDeleted(owner, memoryId);
         if (deleted) {
             try {
                 vectorStore.delete(memoryId);
@@ -166,15 +216,22 @@ public class LongTermMemoryService {
                 // MySQL is the source of truth; failed vector cleanup is retried by status filtering.
             }
             repository.log(memoryId, "DELETE", "user", "{}", "{}");
-            redisCache.incrementVersion(properties.defaultUserId());
+            redisCache.incrementVersion(owner);
         }
         return deleted;
     }
 
     public int clear() {
-        List<LongTermMemoryRecord> active = repository.list(properties.defaultUserId(), "ACTIVE");
-        int count = repository.clear(properties.defaultUserId());
-        active.forEach(memory -> {
+        return clear(null);
+    }
+
+    public int clear(String userId) {
+        String owner = resolveUserId(userId);
+        List<LongTermMemoryRecord> memories = repository.listAll(owner).stream()
+                .filter(memory -> !"DELETED".equals(memory.status()))
+                .toList();
+        int count = repository.clear(owner);
+        memories.forEach(memory -> {
             try {
                 vectorStore.delete(memory.id());
             } catch (Exception ignored) {
@@ -182,24 +239,34 @@ public class LongTermMemoryService {
             repository.log(memory.id(), "DELETE", "user", "{}", "{}");
         });
         if (count > 0) {
-            redisCache.incrementVersion(properties.defaultUserId());
+            redisCache.incrementVersion(owner);
         }
         return count;
     }
 
     public MemorySetting settings() {
-        return repository.settings(properties.defaultUserId());
+        return settings(null);
+    }
+
+    public MemorySetting settings(String userId) {
+        return repository.settings(resolveUserId(userId));
     }
 
     public MemorySetting updateSettings(MemorySettingRequest request) {
-        MemorySetting current = settings();
+        String owner = requestUserId(request == null ? null : request.userId());
+        MemorySetting current = settings(owner);
         boolean write = request == null || request.enableMemoryWrite() == null ? current.enableWrite() : request.enableMemoryWrite();
         boolean recall = request == null || request.enableMemoryRecall() == null ? current.enableRecall() : request.enableMemoryRecall();
-        repository.saveSettings(properties.defaultUserId(), write, recall);
-        return new MemorySetting(properties.defaultUserId(), write, recall);
+        repository.saveSettings(owner, write, recall);
+        return new MemorySetting(owner, write, recall);
     }
 
     public String buildPromptContext(List<LongTermMemoryHit> hits) {
+        return buildPromptContext(hits, null);
+    }
+
+    public String buildPromptContext(List<LongTermMemoryHit> hits, String userId) {
+        String owner = resolveUserId(userId);
         if (hits == null || hits.isEmpty()) {
             return "";
         }
@@ -209,6 +276,10 @@ public class LongTermMemoryService {
         int used = 0;
         int index = 1;
         for (LongTermMemoryHit hit : hits) {
+            Optional<LongTermMemoryRecord> current = repository.findById(owner, hit.memoryId());
+            if (current.isEmpty() || !isPromptRecallable(current.get(), hit)) {
+                continue;
+            }
             int tokens = estimateTokens(hit.content());
             if (used + tokens > properties.maxTokens()) {
                 break;
@@ -220,7 +291,7 @@ public class LongTermMemoryService {
     }
 
     public void captureAfterChat(ChatSession session, String userMessageId, String userContent, String assistantAnswer) {
-        if (!properties.enabled() || !settings().enableWrite() || userContent == null || userContent.isBlank()) {
+        if (!properties.enabled() || !settings(properties.defaultUserId()).enableWrite() || userContent == null || userContent.isBlank()) {
             return;
         }
         if (isExplicitSave(userContent)) {
@@ -228,7 +299,7 @@ public class LongTermMemoryService {
                 extractor.extract(userContent, assistantAnswer, session == null ? "" : session.summary(), true)
                         .filter(MemoryCandidate::shouldSave)
                         .ifPresent(candidate -> {
-                            LongTermMemoryRecord pending = saveCandidatePending(candidate.withSource(session == null ? null : session.id(), userMessageId, "chat_explicit"));
+                            LongTermMemoryRecord pending = saveCandidatePending(candidate.withSource(session == null ? null : session.id(), userMessageId, "chat_explicit"), properties.defaultUserId());
                             if ("PENDING_VECTOR".equals(pending.status())) {
                                 submitAsync("explicit-vectorize", () -> vectorizePending(pending));
                             }
@@ -242,7 +313,7 @@ public class LongTermMemoryService {
             try {
                 extractor.extract(userContent, assistantAnswer, session == null ? "" : session.summary(), false)
                         .filter(MemoryCandidate::shouldSave)
-                        .ifPresent(candidate -> saveCandidate(candidate.withSource(session == null ? null : session.id(), userMessageId, "chat_async")));
+                        .ifPresent(candidate -> saveCandidate(candidate.withSource(session == null ? null : session.id(), userMessageId, "chat_async"), properties.defaultUserId()));
             } catch (Exception exception) {
                 log.warn("Async long-term memory extraction failed: {}", summarizeException(exception));
             }
@@ -254,56 +325,107 @@ public class LongTermMemoryService {
         if (!properties.enabled()) {
             return;
         }
-        repository.list(properties.defaultUserId(), "PENDING_VECTOR").stream().limit(20).forEach(memory -> {
+        repository.listPending(20).forEach(memory -> {
             try {
                 MemoryVector vector = embeddingModel.embed(memory.content());
                 String vectorId = vectorStore.upsert(memory, vector);
-                repository.markActive(memory.id(), vectorId, properties.collectionName());
-                repository.log(memory.id(), "VECTOR_RETRY_SUCCESS", "system", "{}", "{}");
+                if (repository.markActive(memory.userId(), memory.id(), vectorId, properties.collectionName())) {
+                    repository.log(memory.id(), "VECTOR_RETRY_SUCCESS", "system", "{}", "{}");
+                } else {
+                    vectorStore.delete(memory.id());
+                }
             } catch (Exception exception) {
                 log.warn("Retry pending memory vector failed, memoryId={}, error={}", memory.id(), summarizeException(exception));
             }
         });
     }
 
-    private LongTermMemoryRecord saveCandidate(MemoryCandidate candidate) {
-        LongTermMemoryRecord pending = saveCandidatePending(candidate);
+    private boolean isPromptRecallable(LongTermMemoryRecord memory, LongTermMemoryHit hit) {
+        if ("ACTIVE".equals(memory.status())) {
+            return true;
+        }
+        return "DECAY".equals(memory.status()) && hit.finalScore() >= DECAY_PROMPT_MIN_SCORE;
+    }
+
+    private LongTermMemoryRecord saveCandidate(MemoryCandidate candidate, String userId) {
+        LongTermMemoryRecord pending = saveCandidatePending(candidate, userId);
         if (!"PENDING_VECTOR".equals(pending.status())) {
             return pending;
         }
         return vectorizePending(pending);
     }
 
-    private LongTermMemoryRecord saveCandidatePending(MemoryCandidate candidate) {
-        if (!settings().enableWrite() || !candidate.shouldSave() || isSensitive(candidate.content())) {
+    private synchronized LongTermMemoryRecord saveCandidatePending(MemoryCandidate candidate, String userId) {
+        String owner = resolveUserId(userId);
+        if (!settings(owner).enableWrite() || !candidate.shouldSave() || isSensitive(candidate.content())) {
             throw new IllegalArgumentException("该内容不适合保存为长期记忆");
         }
-        List<LongTermMemoryHit> duplicates = search(candidate.content(), 3, 0.0);
-        Optional<LongTermMemoryHit> duplicate = duplicates.stream()
-                .filter(hit -> hit.vectorScore() >= properties.duplicateScore())
-                .findFirst();
-        if (duplicate.isPresent()) {
-            repository.touch(List.of(duplicate.get().memoryId()));
-            repository.log(duplicate.get().memoryId(), "DUPLICATE_SKIP", "system", candidate.content(), "{}");
-            return repository.findById(properties.defaultUserId(), duplicate.get().memoryId()).orElseThrow();
+        List<MergeCandidate> mergeCandidates = findMergeCandidates(candidate.content(), 5, owner);
+        for (MergeCandidate mergeCandidate : mergeCandidates) {
+            MemoryMerger.Decision decision = memoryMerger.decide(candidate, mergeCandidate.memory(), mergeCandidate.vectorScore());
+            if (decision == MemoryMerger.Decision.DUPLICATE) {
+                repository.touch(owner, List.of(mergeCandidate.memory().id()));
+                repository.log(mergeCandidate.memory().id(), "DUPLICATE_SKIP", "system", candidate.content(), "{}");
+                return repository.findById(owner, mergeCandidate.memory().id()).orElseThrow();
+            }
+            if (decision == MemoryMerger.Decision.MERGE_NEW_VERSION || decision == MemoryMerger.Decision.CONFLICT_RESOLVED) {
+                LongTermMemoryRecord pending = repository.insert(candidate, owner, properties.defaultScopeType(), properties.defaultScopeId(), mergeCandidate.memory().version() + 1);
+                String oldAction = decision == MemoryMerger.Decision.CONFLICT_RESOLVED ? "CONFLICT_RESOLVED" : "MERGE_REPLACED";
+                String newAction = decision == MemoryMerger.Decision.CONFLICT_RESOLVED ? "CONFLICT_NEW_ACTIVE" : "MERGE_NEW_VERSION";
+                repository.log(pending.id(), "CREATE_PENDING", candidate.sourceType(), "{}", candidate.metadata());
+                repository.log(pending.id(), newAction, "system", mergeCandidate.memory().content(), candidate.content());
+                redisCache.incrementVersion(owner);
+                LongTermMemoryRecord vectorized = vectorizePending(pending);
+                if ("ACTIVE".equals(vectorized.status())) {
+                    repository.updateStatus(owner, mergeCandidate.memory().id(), "DECAY", vectorized.id());
+                    repository.log(mergeCandidate.memory().id(), oldAction, "system", mergeCandidate.memory().content(), candidate.content());
+                    redisCache.incrementVersion(owner);
+                }
+                return vectorized;
+            }
         }
-        LongTermMemoryRecord pending = repository.insert(candidate, properties.defaultUserId(), properties.defaultScopeType(), properties.defaultScopeId());
+        LongTermMemoryRecord pending = repository.insert(candidate, owner, properties.defaultScopeType(), properties.defaultScopeId());
         repository.log(pending.id(), "CREATE_PENDING", candidate.sourceType(), "{}", candidate.metadata());
-        redisCache.incrementVersion(properties.defaultUserId());
+        redisCache.incrementVersion(owner);
         return pending;
+    }
+
+    private List<MergeCandidate> findMergeCandidates(String content, int topK) {
+        return findMergeCandidates(content, topK, null);
+    }
+
+    private List<MergeCandidate> findMergeCandidates(String content, int topK, String userId) {
+        String owner = resolveUserId(userId);
+        try {
+            MemoryVector vector = embeddingModel.embed(content);
+            List<MemoryVectorHit> vectorHits = vectorStore.search(owner, properties.defaultScopeType(), properties.defaultScopeId(), vector, Math.max(topK * 5, 25));
+            List<Long> ids = vectorHits.stream().map(MemoryVectorHit::memoryId).distinct().toList();
+            Map<Long, Double> scores = new HashMap<>();
+            vectorHits.forEach(hit -> scores.merge(hit.memoryId(), hit.score(), Math::max));
+            return repository.findRecallableByIds(owner, properties.defaultScopeType(), properties.defaultScopeId(), ids).stream()
+                    .map(memory -> new MergeCandidate(memory, scores.getOrDefault(memory.id(), 0.0)))
+                    .sorted(Comparator.comparingDouble(MergeCandidate::vectorScore).reversed())
+                    .toList();
+        } catch (Exception exception) {
+            log.warn("Memory merge candidate search failed: {}", summarizeException(exception));
+            return List.of();
+        }
     }
 
     private LongTermMemoryRecord vectorizePending(LongTermMemoryRecord pending) {
         try {
             MemoryVector vector = embeddingModel.embed(pending.content());
             String vectorId = vectorStore.upsert(pending, vector);
-            repository.markActive(pending.id(), vectorId, properties.collectionName());
-            repository.log(pending.id(), "VECTOR_UPSERT", "system", "{}", "{}");
-            redisCache.incrementVersion(properties.defaultUserId());
-            return repository.findById(properties.defaultUserId(), pending.id()).orElse(pending);
+            if (repository.markActive(pending.userId(), pending.id(), vectorId, properties.collectionName())) {
+                repository.log(pending.id(), "VECTOR_UPSERT", "system", "{}", "{}");
+                redisCache.incrementVersion(pending.userId());
+            } else {
+                vectorStore.delete(pending.id());
+            }
+            return repository.findById(pending.userId(), pending.id()).orElse(pending);
         } catch (Exception exception) {
             repository.log(pending.id(), "VECTOR_PENDING", "system", summarizeException(exception), "{}");
-            redisCache.incrementVersion(properties.defaultUserId());
+            redisCache.incrementVersion(pending.userId());
             log.warn("Long-term memory vectorization pending, memoryId={}, error={}", pending.id(), summarizeException(exception));
             return pending;
         }
@@ -360,6 +482,14 @@ public class LongTermMemoryService {
         return value == null || value.isBlank() ? fallback : value.trim();
     }
 
+    private String requestUserId(String userId) {
+        return resolveUserId(userId);
+    }
+
+    private String resolveUserId(String userId) {
+        return userId == null || userId.isBlank() ? properties.defaultUserId() : userId.trim();
+    }
+
     private int estimateTokens(String text) {
         return text == null ? 0 : Math.max(1, text.length() / 2);
     }
@@ -373,6 +503,9 @@ public class LongTermMemoryService {
             message = exception.getClass().getSimpleName();
         }
         return message.length() <= 200 ? message : message.substring(0, 200);
+    }
+
+    private record MergeCandidate(LongTermMemoryRecord memory, double vectorScore) {
     }
 
     private final class MemoryExtractor {

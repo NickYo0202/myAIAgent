@@ -81,14 +81,53 @@ public interface LongTermMemoryMapper {
             """)
     public void createMemorySettingTable();
 
+    @Update("ALTER TABLE user_memory ADD COLUMN summary VARCHAR(512)")
+    public void addSummaryColumn();
+
+    @Update("ALTER TABLE user_memory ADD COLUMN collection_name VARCHAR(128)")
+    public void addCollectionNameColumn();
+
+    @Update("ALTER TABLE user_memory ADD COLUMN confidence_score DOUBLE DEFAULT 0")
+    public void addConfidenceScoreColumn();
+
+    @Update("ALTER TABLE user_memory ADD COLUMN status VARCHAR(32) DEFAULT 'ACTIVE'")
+    public void addStatusColumn();
+
+    @Update("ALTER TABLE user_memory ADD COLUMN scope_type VARCHAR(32) DEFAULT 'USER'")
+    public void addScopeTypeColumn();
+
+    @Update("ALTER TABLE user_memory ADD COLUMN scope_id VARCHAR(128) DEFAULT 'default'")
+    public void addScopeIdColumn();
+
+    @Update("ALTER TABLE user_memory ADD COLUMN source_type VARCHAR(64)")
+    public void addSourceTypeColumn();
+
+    @Update("ALTER TABLE user_memory ADD COLUMN access_count INT DEFAULT 0")
+    public void addAccessCountColumn();
+
+    @Update("ALTER TABLE user_memory ADD COLUMN last_access_time DATETIME")
+    public void addLastAccessTimeColumn();
+
+    @Update("ALTER TABLE user_memory ADD COLUMN expire_time DATETIME")
+    public void addExpireTimeColumn();
+
+    @Update("ALTER TABLE user_memory ADD COLUMN replaced_by BIGINT")
+    public void addReplacedByColumn();
+
+    @Update("ALTER TABLE user_memory ADD COLUMN version INT DEFAULT 1")
+    public void addVersionColumn();
+
+    @Update("ALTER TABLE user_memory ADD COLUMN metadata JSON")
+    public void addMetadataColumn();
+
     @Insert("""
             INSERT INTO user_memory (
               user_id, memory_type, content, summary, importance_score, confidence_score, status,
-              scope_type, scope_id, source_session_id, source_message_id, source_type, metadata,
+              scope_type, scope_id, source_session_id, source_message_id, source_type, expire_time, version, metadata,
               create_time, update_time
             ) VALUES (
               #{userId}, #{memoryType}, #{content}, #{summary}, #{importanceScore}, #{confidenceScore}, 'PENDING_VECTOR',
-              #{scopeType}, #{scopeId}, #{sourceSessionId}, #{sourceMessageId}, #{sourceType}, #{metadata},
+              #{scopeType}, #{scopeId}, #{sourceSessionId}, #{sourceMessageId}, #{sourceType}, #{expireTime}, #{version}, #{metadata},
               #{createTime}, #{updateTime}
             )
             """)
@@ -101,11 +140,33 @@ public interface LongTermMemoryMapper {
     @Select("SELECT * FROM user_memory WHERE user_id = #{userId} AND status = #{status} ORDER BY update_time DESC, id DESC")
     public List<Map<String, Object>> list(@Param("userId") String userId, @Param("status") String status);
 
+    @Select("SELECT * FROM user_memory WHERE status = 'PENDING_VECTOR' ORDER BY update_time ASC, id ASC LIMIT #{limit}")
+    public List<Map<String, Object>> listPending(@Param("limit") int limit);
+
+    @Select("SELECT * FROM user_memory WHERE user_id = #{userId} ORDER BY update_time DESC, id DESC")
+    public List<Map<String, Object>> listAll(@Param("userId") String userId);
+
+    @Select("SELECT * FROM user_memory WHERE user_id = #{userId} AND status IN ('ACTIVE','DECAY') AND expire_time IS NOT NULL AND expire_time <= #{now} ORDER BY id")
+    public List<Map<String, Object>> listExpirable(@Param("userId") String userId, @Param("now") Timestamp now);
+
+    @Select("""
+            SELECT * FROM user_memory
+            WHERE user_id = #{userId}
+              AND status IN ('ACTIVE','DECAY')
+              AND importance_score <= #{maxImportance}
+              AND (
+                last_access_time < #{cutoff}
+                OR (last_access_time IS NULL AND create_time < #{cutoff})
+              )
+            ORDER BY id
+            """)
+    public List<Map<String, Object>> listStaleActive(@Param("userId") String userId, @Param("cutoff") Timestamp cutoff, @Param("maxImportance") double maxImportance);
+
     @Select("""
             <script>
             SELECT * FROM user_memory
             WHERE user_id = #{userId}
-              AND status = 'ACTIVE'
+              AND status IN ('ACTIVE','DECAY')
               AND id IN
               <foreach collection="ids" item="id" open="(" separator="," close=")">
                 #{id}
@@ -114,26 +175,100 @@ public interface LongTermMemoryMapper {
             """)
     public List<Map<String, Object>> findActiveByIds(@Param("userId") String userId, @Param("ids") List<Long> ids);
 
-    @Update("UPDATE user_memory SET status = 'ACTIVE', vector_id = #{vectorId}, collection_name = #{collectionName}, update_time = #{updateTime} WHERE id = #{id}")
-    public int markActive(@Param("id") long id, @Param("vectorId") String vectorId, @Param("collectionName") String collectionName, @Param("updateTime") Timestamp updateTime);
+    @Select("""
+            <script>
+            SELECT * FROM user_memory
+            WHERE user_id = #{userId}
+              AND status IN ('ACTIVE','DECAY')
+              AND id IN
+              <foreach collection="ids" item="id" open="(" separator="," close=")">
+                #{id}
+              </foreach>
+            </script>
+            """)
+    public List<Map<String, Object>> findRecallableByIds(@Param("userId") String userId, @Param("ids") List<Long> ids);
+
+    @Select("""
+            <script>
+            SELECT * FROM user_memory
+            WHERE user_id = #{userId}
+              AND scope_type = #{scopeType}
+              AND scope_id = #{scopeId}
+              AND status IN ('ACTIVE','DECAY')
+              AND id IN
+              <foreach collection="ids" item="id" open="(" separator="," close=")">
+                #{id}
+              </foreach>
+            </script>
+            """)
+    public List<Map<String, Object>> findRecallableByIdsInScope(@Param("userId") String userId,
+                                                                @Param("scopeType") String scopeType,
+                                                                @Param("scopeId") String scopeId,
+                                                                @Param("ids") List<Long> ids);
+
+    @Update("UPDATE user_memory SET status = 'ACTIVE', vector_id = #{vectorId}, collection_name = #{collectionName}, update_time = #{updateTime} WHERE user_id = #{userId} AND id = #{id} AND status = 'PENDING_VECTOR'")
+    public int markActive(@Param("userId") String userId, @Param("id") long id, @Param("vectorId") String vectorId, @Param("collectionName") String collectionName, @Param("updateTime") Timestamp updateTime);
 
     @Update("UPDATE user_memory SET status = 'DELETED', update_time = #{updateTime} WHERE user_id = #{userId} AND id = #{id} AND status <> 'DELETED'")
     public int markDeleted(@Param("userId") String userId, @Param("id") long id, @Param("updateTime") Timestamp updateTime);
 
-    @Update("UPDATE user_memory SET status = 'DELETED', update_time = #{updateTime} WHERE user_id = #{userId} AND status = 'ACTIVE'")
+    @Update("UPDATE user_memory SET status = 'DELETED', update_time = #{updateTime} WHERE user_id = #{userId} AND status <> 'DELETED'")
     public int clear(@Param("userId") String userId, @Param("updateTime") Timestamp updateTime);
 
     @Update("""
             <script>
             UPDATE user_memory
             SET access_count = access_count + 1, last_access_time = #{lastAccessTime}, update_time = #{updateTime}
-            WHERE id IN
+            WHERE user_id = #{userId}
+              AND status IN ('ACTIVE','DECAY')
+              AND id IN
             <foreach collection="ids" item="id" open="(" separator="," close=")">
               #{id}
             </foreach>
             </script>
             """)
-    public int touch(@Param("ids") List<Long> ids, @Param("lastAccessTime") Timestamp lastAccessTime, @Param("updateTime") Timestamp updateTime);
+    public int touch(@Param("userId") String userId, @Param("ids") List<Long> ids, @Param("lastAccessTime") Timestamp lastAccessTime, @Param("updateTime") Timestamp updateTime);
+
+    @Update("UPDATE user_memory SET status = #{status}, replaced_by = #{replacedBy}, update_time = #{updateTime} WHERE user_id = #{userId} AND id = #{id} AND status IN ('ACTIVE','DECAY')")
+    public int updateStatus(@Param("userId") String userId, @Param("id") long id, @Param("status") String status, @Param("replacedBy") Long replacedBy, @Param("updateTime") Timestamp updateTime);
+
+    @Update("UPDATE user_memory SET status = 'EXPIRED', update_time = #{updateTime} WHERE user_id = #{userId} AND status IN ('ACTIVE','DECAY') AND expire_time IS NOT NULL AND expire_time <= #{updateTime}")
+    public int markExpiredBefore(@Param("userId") String userId, @Param("updateTime") Timestamp updateTime);
+
+    @Update("""
+            UPDATE user_memory
+            SET status = 'DECAY', update_time = #{updateTime}
+            WHERE user_id = #{userId}
+              AND status = 'ACTIVE'
+              AND importance_score <= #{maxImportance}
+              AND (
+                last_access_time < #{cutoff}
+                OR (last_access_time IS NULL AND create_time < #{cutoff})
+              )
+            """)
+    public int decayStaleMemories(@Param("userId") String userId, @Param("cutoff") Timestamp cutoff, @Param("maxImportance") double maxImportance, @Param("updateTime") Timestamp updateTime);
+
+    @Select("SELECT status AS name, COUNT(*) AS count FROM user_memory WHERE user_id = #{userId} GROUP BY status")
+    public List<Map<String, Object>> countByStatus(@Param("userId") String userId);
+
+    @Select("""
+            SELECT l.action AS name, COUNT(*) AS count
+            FROM user_memory_log l
+            LEFT JOIN user_memory m ON l.memory_id = m.id
+            WHERE m.user_id = #{userId}
+            GROUP BY l.action
+            """)
+    public List<Map<String, Object>> countLogActions(@Param("userId") String userId);
+
+    @Select("""
+            SELECT l.*
+            FROM user_memory_log l
+            JOIN user_memory m ON l.memory_id = m.id
+            WHERE l.memory_id = #{memoryId}
+              AND m.user_id = #{userId}
+            ORDER BY l.create_time DESC, l.id DESC
+            """)
+    public List<Map<String, Object>> logsByMemoryId(@Param("userId") String userId, @Param("memoryId") long memoryId);
 
     @Select("SELECT user_id, enable_write, enable_recall FROM user_memory_setting WHERE user_id = #{userId}")
     public List<Map<String, Object>> settings(@Param("userId") String userId);
@@ -162,6 +297,8 @@ class LongTermMemoryInsertRow {
     private String sourceSessionId;
     private String sourceMessageId;
     private String sourceType;
+    private Timestamp expireTime;
+    private int version = 1;
     private String metadata;
     private Timestamp createTime;
     private Timestamp updateTime;
@@ -268,6 +405,22 @@ class LongTermMemoryInsertRow {
 
     public void setMetadata(String metadata) {
         this.metadata = metadata;
+    }
+
+    public Timestamp getExpireTime() {
+        return expireTime;
+    }
+
+    public void setExpireTime(Timestamp expireTime) {
+        this.expireTime = expireTime;
+    }
+
+    public int getVersion() {
+        return version;
+    }
+
+    public void setVersion(int version) {
+        this.version = version;
     }
 
     public Timestamp getCreateTime() {

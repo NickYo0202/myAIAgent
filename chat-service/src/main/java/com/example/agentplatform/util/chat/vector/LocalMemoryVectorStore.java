@@ -27,7 +27,11 @@ public class LocalMemoryVectorStore implements MemoryVectorStore {
     public List<MemoryVectorHit> search(String userId, String scopeType, String scopeId, MemoryVector vector, int topK) {
         return vectors.values().stream()
                 .filter(item -> userId.equals(item.memory().userId()))
-                .filter(item -> "ACTIVE".equals(item.memory().status()) || "PENDING_VECTOR".equals(item.memory().status()))
+                .filter(item -> Objects.equals(scopeType, item.memory().scopeType()))
+                .filter(item -> Objects.equals(scopeId, item.memory().scopeId()))
+                .filter(item -> "ACTIVE".equals(item.memory().status())
+                        || "DECAY".equals(item.memory().status())
+                        || "PENDING_VECTOR".equals(item.memory().status()))
                 .map(item -> new MemoryVectorHit(item.memory().id(), cosine(vector.values(), item.vector().values())))
                 .filter(hit -> hit.score() > 0)
                 .sorted(Comparator.comparingDouble(MemoryVectorHit::score).reversed())

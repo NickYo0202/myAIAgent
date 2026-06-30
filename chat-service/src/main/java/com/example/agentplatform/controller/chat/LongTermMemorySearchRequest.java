@@ -14,5 +14,8 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
 
-public record LongTermMemorySearchRequest(String query, int topK) {
+public record LongTermMemorySearchRequest(String query, int topK, String userId) {
+    public LongTermMemorySearchRequest(String query, int topK) {
+        this(query, topK, null);
+    }
 }

@@ -14,5 +14,8 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
 
-public record LongTermMemorySaveRequest(String sessionId, String content, String memoryType, double importanceScore) {
+public record LongTermMemorySaveRequest(String sessionId, String content, String memoryType, double importanceScore, String userId) {
+    public LongTermMemorySaveRequest(String sessionId, String content, String memoryType, double importanceScore) {
+        this(sessionId, content, memoryType, importanceScore, null);
+    }
 }

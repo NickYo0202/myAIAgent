@@ -24,8 +24,53 @@ public class LongTermMemoryRepository {
 
     public void initializeSchema() {
         mapper.createMemoryTable();
+        migrateMemoryTable();
         mapper.createMemoryLogTable();
         mapper.createMemorySettingTable();
+    }
+
+    private void migrateMemoryTable() {
+        List<Runnable> migrations = List.of(
+                mapper::addSummaryColumn,
+                mapper::addCollectionNameColumn,
+                mapper::addConfidenceScoreColumn,
+                mapper::addStatusColumn,
+                mapper::addScopeTypeColumn,
+                mapper::addScopeIdColumn,
+                mapper::addSourceTypeColumn,
+                mapper::addAccessCountColumn,
+                mapper::addLastAccessTimeColumn,
+                mapper::addExpireTimeColumn,
+                mapper::addReplacedByColumn,
+                mapper::addVersionColumn,
+                mapper::addMetadataColumn
+        );
+        migrations.forEach(migration -> {
+            try {
+                migration.run();
+            } catch (RuntimeException exception) {
+                if (!isDuplicateColumnError(exception)) {
+                    throw exception;
+                }
+            }
+        });
+    }
+
+    private boolean isDuplicateColumnError(Throwable throwable) {
+        Throwable current = throwable;
+        while (current != null) {
+            String message = current.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(Locale.ROOT);
+                if (lower.contains("duplicate column")
+                        || lower.contains("column already exists")
+                        || lower.contains("already exists")) {
+                    return true;
+                }
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     public LongTermMemoryRecord insert(MemoryCandidate candidate, String userId, String scopeType, String scopeId) {
@@ -42,6 +87,32 @@ public class LongTermMemoryRepository {
         row.setSourceSessionId(candidate.sourceSessionId());
         row.setSourceMessageId(candidate.sourceMessageId());
         row.setSourceType(candidate.sourceType());
+        row.setExpireTime(candidate.expireTime() == null ? null : Timestamp.from(candidate.expireTime()));
+        row.setVersion(1);
+        row.setMetadata(candidate.metadata());
+        row.setCreateTime(Timestamp.from(now));
+        row.setUpdateTime(Timestamp.from(now));
+        mapper.insertMemory(row);
+        long id = Objects.requireNonNull(row.getId()).longValue();
+        return findById(userId, id).orElseThrow();
+    }
+
+    public LongTermMemoryRecord insert(MemoryCandidate candidate, String userId, String scopeType, String scopeId, int version) {
+        Instant now = Instant.now();
+        LongTermMemoryInsertRow row = new LongTermMemoryInsertRow();
+        row.setUserId(userId);
+        row.setMemoryType(candidate.memoryType());
+        row.setContent(candidate.content());
+        row.setSummary(candidate.summary());
+        row.setImportanceScore(candidate.importanceScore());
+        row.setConfidenceScore(candidate.confidenceScore());
+        row.setScopeType(scopeType);
+        row.setScopeId(scopeId);
+        row.setSourceSessionId(candidate.sourceSessionId());
+        row.setSourceMessageId(candidate.sourceMessageId());
+        row.setSourceType(candidate.sourceType());
+        row.setExpireTime(candidate.expireTime() == null ? null : Timestamp.from(candidate.expireTime()));
+        row.setVersion(Math.max(1, version));
         row.setMetadata(candidate.metadata());
         row.setCreateTime(Timestamp.from(now));
         row.setUpdateTime(Timestamp.from(now));
@@ -58,6 +129,22 @@ public class LongTermMemoryRepository {
         return mapper.list(userId, status).stream().map(this::record).toList();
     }
 
+    public List<LongTermMemoryRecord> listPending(int limit) {
+        return mapper.listPending(Math.max(1, limit)).stream().map(this::record).toList();
+    }
+
+    public List<LongTermMemoryRecord> listAll(String userId) {
+        return mapper.listAll(userId).stream().map(this::record).toList();
+    }
+
+    public List<LongTermMemoryRecord> listExpirable(String userId, Instant now) {
+        return mapper.listExpirable(userId, Timestamp.from(now)).stream().map(this::record).toList();
+    }
+
+    public List<LongTermMemoryRecord> listStaleActive(String userId, Instant cutoff, double maxImportance) {
+        return mapper.listStaleActive(userId, Timestamp.from(cutoff), maxImportance).stream().map(this::record).toList();
+    }
+
     public List<LongTermMemoryRecord> findActiveByIds(String userId, List<Long> ids) {
         if (ids == null || ids.isEmpty()) {
             return List.of();
@@ -65,8 +152,22 @@ public class LongTermMemoryRepository {
         return mapper.findActiveByIds(userId, ids).stream().map(this::record).toList();
     }
 
-    public void markActive(long id, String vectorId, String collectionName) {
-        mapper.markActive(id, vectorId, collectionName, Timestamp.from(Instant.now()));
+    public List<LongTermMemoryRecord> findRecallableByIds(String userId, List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return mapper.findRecallableByIds(userId, ids).stream().map(this::record).toList();
+    }
+
+    public List<LongTermMemoryRecord> findRecallableByIds(String userId, String scopeType, String scopeId, List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return mapper.findRecallableByIdsInScope(userId, scopeType, scopeId, ids).stream().map(this::record).toList();
+    }
+
+    public boolean markActive(String userId, long id, String vectorId, String collectionName) {
+        return mapper.markActive(userId, id, vectorId, collectionName, Timestamp.from(Instant.now())) > 0;
     }
 
     public boolean markDeleted(String userId, long id) {
@@ -77,12 +178,46 @@ public class LongTermMemoryRepository {
         return mapper.clear(userId, Timestamp.from(Instant.now()));
     }
 
-    public void touch(List<Long> ids) {
+    public void touch(String userId, List<Long> ids) {
         if (ids == null || ids.isEmpty()) {
             return;
         }
         Timestamp now = Timestamp.from(Instant.now());
-        mapper.touch(ids, now, now);
+        mapper.touch(userId, ids, now, now);
+    }
+
+    public boolean updateStatus(String userId, long id, String status, Long replacedBy) {
+        return mapper.updateStatus(userId, id, status, replacedBy, Timestamp.from(Instant.now())) > 0;
+    }
+
+    public int expireDue(String userId) {
+        return mapper.markExpiredBefore(userId, Timestamp.from(Instant.now()));
+    }
+
+    public int decayStale(String userId, Instant cutoff, double maxImportance) {
+        return mapper.decayStaleMemories(userId, Timestamp.from(cutoff), maxImportance, Timestamp.from(Instant.now()));
+    }
+
+    public Map<String, Long> countByStatus(String userId) {
+        return counts(mapper.countByStatus(userId));
+    }
+
+    public Map<String, Long> countLogActions(String userId) {
+        return counts(mapper.countLogActions(userId));
+    }
+
+    public List<MemoryLogEntry> logsByMemoryId(String userId, long memoryId) {
+        return mapper.logsByMemoryId(userId, memoryId).stream()
+                .map(row -> new MemoryLogEntry(
+                        longColumn(row, "id"),
+                        longColumn(row, "memory_id"),
+                        stringColumn(row, "action"),
+                        stringColumn(row, "operator"),
+                        stringColumn(row, "before_content"),
+                        stringColumn(row, "after_content"),
+                        instantColumn(row, "create_time")
+                ))
+                .toList();
     }
 
     public MemorySetting settings(String userId) {
@@ -122,9 +257,22 @@ public class LongTermMemoryRepository {
                 stringColumn(row, "source_message_id"),
                 stringColumn(row, "source_type"),
                 intColumn(row, "access_count"),
+                nullableInstantColumn(row, "last_access_time"),
+                nullableInstantColumn(row, "expire_time"),
+                nullableLongColumn(row, "replaced_by"),
+                intColumn(row, "version"),
+                stringColumn(row, "metadata"),
                 instantColumn(row, "create_time"),
                 instantColumn(row, "update_time")
         );
+    }
+
+    private Map<String, Long> counts(List<Map<String, Object>> rows) {
+        Map<String, Long> result = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            result.put(stringColumn(row, "name"), longColumn(row, "count"));
+        }
+        return result;
     }
 
     private String stringColumn(Map<String, Object> row, String column) {
@@ -141,6 +289,21 @@ public class LongTermMemoryRepository {
             return Long.parseLong(String.valueOf(value));
         } catch (Exception ignored) {
             return 0;
+        }
+    }
+
+    private Long nullableLongColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        try {
+            return Long.parseLong(String.valueOf(value));
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
@@ -180,7 +343,15 @@ public class LongTermMemoryRepository {
     }
 
     private Instant instantColumn(Map<String, Object> row, String column) {
+        Instant value = nullableInstantColumn(row, column);
+        return value == null ? Instant.now() : value;
+    }
+
+    private Instant nullableInstantColumn(Map<String, Object> row, String column) {
         Object value = columnValue(row, column);
+        if (value == null) {
+            return null;
+        }
         if (value instanceof Timestamp timestamp) {
             return timestamp.toInstant();
         }
@@ -190,7 +361,7 @@ public class LongTermMemoryRepository {
         try {
             return Instant.parse(String.valueOf(value));
         } catch (Exception ignored) {
-            return Instant.now();
+            return null;
         }
     }
 

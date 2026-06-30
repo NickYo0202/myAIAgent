@@ -206,10 +206,11 @@ class LongTermMemoryServiceAsyncTest {
             when(mapper.findById(anyString(), anyLong())).thenAnswer(invocation -> findById(invocation.getArgument(0), (Long) invocation.getArgument(1)));
             when(mapper.list(anyString(), anyString())).thenAnswer(invocation -> list(invocation.getArgument(0), invocation.getArgument(1)));
             when(mapper.findActiveByIds(anyString(), anyList())).thenAnswer(invocation -> findActiveByIds(invocation.getArgument(0), invocation.getArgument(1)));
-            when(mapper.markActive(anyLong(), anyString(), anyString(), any())).thenAnswer(invocation -> markActive((Long) invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2), invocation.getArgument(3)));
+            when(mapper.findRecallableByIdsInScope(anyString(), anyString(), anyString(), anyList())).thenAnswer(invocation -> findActiveByIds(invocation.getArgument(0), invocation.getArgument(3)));
+            when(mapper.markActive(anyString(), anyLong(), anyString(), anyString(), any())).thenAnswer(invocation -> markActive(invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2), invocation.getArgument(3), invocation.getArgument(4)));
             when(mapper.markDeleted(anyString(), anyLong(), any())).thenReturn(0);
             when(mapper.clear(anyString(), any())).thenReturn(0);
-            when(mapper.touch(anyList(), any(), any())).thenReturn(0);
+            when(mapper.touch(anyString(), anyList(), any(), any())).thenReturn(0);
             when(mapper.settings(anyString())).thenAnswer(invocation -> {
                 Map<String, Object> row = new HashMap<>();
                 row.put("user_id", invocation.getArgument(0));
@@ -244,6 +245,11 @@ class LongTermMemoryServiceAsyncTest {
             memory.put("source_message_id", get(row, "getSourceMessageId"));
             memory.put("source_type", get(row, "getSourceType"));
             memory.put("access_count", 0);
+            memory.put("last_access_time", null);
+            memory.put("expire_time", get(row, "getExpireTime"));
+            memory.put("replaced_by", null);
+            memory.put("version", get(row, "getVersion"));
+            memory.put("metadata", get(row, "getMetadata"));
             memory.put("create_time", get(row, "getCreateTime"));
             memory.put("update_time", get(row, "getUpdateTime"));
             memories.put(id, memory);
@@ -269,9 +275,12 @@ class LongTermMemoryServiceAsyncTest {
                     .toList();
         }
 
-        private int markActive(long id, String vectorId, String collectionName, Timestamp updateTime) {
+        private int markActive(String userId, long id, String vectorId, String collectionName, Timestamp updateTime) {
             Map<String, Object> memory = memories.get(id);
             if (memory == null) {
+                return 0;
+            }
+            if (!"PENDING_VECTOR".equals(memory.get("status"))) {
                 return 0;
             }
             memory.put("status", "ACTIVE");

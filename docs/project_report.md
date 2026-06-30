@@ -40,7 +40,7 @@
 - 知识库 RAG 问答，包含 Milvus dense、本地 BM25、RRF 融合和 BGE rerank 精排
 - 长期记忆，包含 MySQL 主存储、Milvus 语义检索和基础管理 UI
 - 文生图
-- Agent 工具调用原型
+- OpenAI-compatible Function Calling v1
 - 多模型调用与失败降级
 - 本地 Docker Compose 完整部署
 
@@ -62,10 +62,10 @@
 | `auth-service` | 认证模块原型 |
 | `chat-service` | 对话、RAG 接入、长期记忆接入 |
 | `rag-service` | 知识库导入、切片、检索、回答 |
-| `agent-service` | Agent 工具调用原型 |
+| `agent-service` | Function Calling API、流式 Agent 代理、工具调用历史 |
 | `model-service` | 模型列表与路由演示 |
 | `image-service` | 文生图接口 |
-| `python-agent` | Python Agent 执行器原型 |
+| `python-agent` | Python Agent 执行器、Tool Registry、工具执行 |
 
 基础设施包括：
 

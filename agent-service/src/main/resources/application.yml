@@ -1,6 +1,12 @@
 server:
   port: 8085
 
+spring:
+  datasource:
+    url: ${AGENT_SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/agent_platform?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+    username: ${AGENT_SPRING_DATASOURCE_USERNAME:root}
+    password: ${AGENT_SPRING_DATASOURCE_PASSWORD:agent_root}
+
 python:
   agent:
     base-url: ${PYTHON_AGENT_BASE_URL:http://localhost:8100}

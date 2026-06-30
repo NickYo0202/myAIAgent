@@ -168,7 +168,8 @@ async function streamChat(content) {
   let elapsedMs = 0;
   let lastEventId = null;
   let answer = "";
-  activeStream = {streamId, controller};
+  let finalAnswerReceived = false;
+  activeStream = {kind: "chat", streamId, controller};
   stopStreamButton.hidden = false;
 
   const applyEvent = (event) => {
@@ -225,10 +226,105 @@ async function streamChat(content) {
 }
 
 async function runAgent(content) {
-  return requestJson("/api/agents/execute", {
+  const runId = createStreamId();
+  const controller = new AbortController();
+  const assistant = addMessage("assistant", "");
+  let answer = "";
+  let lastEventId = null;
+  let elapsedMs = 0;
+  const toolLines = [];
+  activeStream = {kind: "agent", streamId: runId, controller};
+  stopStreamButton.hidden = false;
+
+  const render = () => {
+    const sections = [];
+    if (toolLines.length) {
+      sections.push(`工具调用\n${toolLines.join("\n")}`);
+    }
+    if (answer) {
+      sections.push(`最终回答\n${answer}`);
+    }
+    assistant.body.textContent = sections.join("\n\n");
+    messages.scrollTop = messages.scrollHeight;
+  };
+
+  const applyEvent = (event) => {
+    if (event.id) {
+      lastEventId = event.id;
+    }
+    if (event.type === "meta") {
+      assistant.meta.textContent = `助手 · ${formatTime()} · Agent · ${event.data.provider || "local"}`;
+    }
+    if (event.type === "tool_call_start") {
+      const call = event.data.tool_call || {};
+      toolLines.push(`- ${call.tool_name || "tool"} 调用中：${formatToolPayload(call.arguments)}`);
+      render();
+      setStatus("工具调用中", "busy");
+    }
+    if (event.type === "tool_call_end") {
+      const call = event.data.tool_call || {};
+      toolLines.push(`- ${call.tool_name || "tool"} 成功 · ${call.duration_ms || 0} ms：${formatToolPayload(call.result)}`);
+      render();
+    }
+    if (event.type === "tool_error") {
+      const call = event.data.tool_call || {};
+      const error = event.data.error || call.error || {};
+      toolLines.push(`- ${call.tool_name || "tool"} 失败 · ${error.error_code || "ERROR"}：${error.message || "工具调用失败"}`);
+      render();
+      setStatus("工具失败", "error");
+    }
+    if (event.type === "model_delta") {
+      if (!finalAnswerReceived) {
+        answer += event.data.content || "";
+        render();
+      }
+    }
+    if (event.type === "final_answer" && !answer) {
+      finalAnswerReceived = true;
+      answer = event.data.content || "";
+      render();
+    } else if (event.type === "final_answer") {
+      finalAnswerReceived = true;
+    }
+    if (event.type === "metrics") {
+      elapsedMs = Number(event.data.duration_ms ?? event.data.elapsedMs ?? elapsedMs);
+      assistant.meta.textContent = `助手 · ${formatTime()} · Agent · ${elapsedMs} ms`;
+    }
+    if (event.type === "done") {
+      setStatus(event.data.status === "FAILED" ? "失败" : "完成", event.data.status === "FAILED" ? "error" : "ok");
+    }
+  };
+
+  const postStream = (lastId = null) => fetch("/api/agents/stream", {
     method: "POST",
-    body: JSON.stringify({input: content, mode: "plan_execute", context: {city: "上海"}}),
-  }).then((data) => ({content: data.final_answer, time: new Date()}));
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({input: content, mode: "plan_execute", context: {city: "上海"}, userId: "demo-user", sessionId: "frontend-demo", runId, lastEventId: lastId}),
+    signal: controller.signal,
+  });
+
+  try {
+    await consumeSse(await postStream(), applyEvent);
+    return {content: answer, time: new Date()};
+  } catch (error) {
+    if (controller.signal.aborted) {
+      setStatus("已停止", "idle");
+      return {content: answer, time: new Date()};
+    }
+    if (lastEventId != null) {
+      await consumeSse(await postStream(lastEventId), applyEvent);
+      return {content: answer, time: new Date()};
+    }
+    throw error;
+  } finally {
+    stopStreamButton.hidden = true;
+    activeStream = null;
+  }
+}
+
+function formatToolPayload(value) {
+  if (value == null) return "{}";
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  return text.length > 180 ? `${text.slice(0, 180)}...` : text;
 }
 
 document.querySelectorAll(".nav").forEach((button) => {
@@ -433,8 +529,7 @@ form.addEventListener("submit", async (event) => {
   setStatus("请求中", "busy");
   try {
     if (mode.value === "agent") {
-      const answer = await runAgent(content);
-      addMessage("assistant", answer.content, answer.time);
+      await runAgent(content);
       setStatus("完成", "ok");
     } else {
       await streamChat(content);
@@ -447,12 +542,15 @@ form.addEventListener("submit", async (event) => {
 
 stopStreamButton.addEventListener("click", async () => {
   if (!activeStream) return;
-  const {streamId, controller} = activeStream;
+  const {kind, streamId, controller} = activeStream;
   controller.abort();
   stopStreamButton.hidden = true;
   setStatus("停止中", "busy");
   try {
-    await requestJson(`/api/chat/stream/${encodeURIComponent(streamId)}/cancel`, {method: "POST"});
+    const url = kind === "agent"
+      ? `/api/agents/stream/${encodeURIComponent(streamId)}/cancel`
+      : `/api/chat/stream/${encodeURIComponent(streamId)}/cancel`;
+    await requestJson(url, {method: "POST"});
   } catch (error) {
     setStatus(`停止失败：${error.message}`, "error");
   }

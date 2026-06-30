@@ -75,6 +75,39 @@ CREATE TABLE user_memory (
   update_time DATETIME
 );
 
+CREATE TABLE agent_tool_call_run (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  run_id VARCHAR(64) NOT NULL UNIQUE,
+  user_id VARCHAR(128) NOT NULL,
+  session_id VARCHAR(128) NOT NULL,
+  mode VARCHAR(32) NOT NULL,
+  provider VARCHAR(64),
+  model VARCHAR(128),
+  input_summary TEXT,
+  final_answer TEXT,
+  status VARCHAR(32) NOT NULL,
+  create_time DATETIME NOT NULL,
+  update_time DATETIME NOT NULL,
+  INDEX idx_agent_run_user(user_id, create_time),
+  INDEX idx_agent_run_session(session_id, create_time)
+);
+
+CREATE TABLE agent_tool_call_step (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  run_id VARCHAR(64) NOT NULL,
+  tool_call_id VARCHAR(128),
+  tool_name VARCHAR(128) NOT NULL,
+  arguments_summary TEXT,
+  result_summary TEXT,
+  error_code VARCHAR(64),
+  error_message TEXT,
+  retryable BOOLEAN DEFAULT FALSE,
+  status VARCHAR(32) NOT NULL,
+  duration_ms BIGINT DEFAULT 0,
+  create_time DATETIME NOT NULL,
+  INDEX idx_agent_step_run(run_id, create_time)
+);
+
 CREATE TABLE rag_eval_dataset (
   id VARCHAR(64) PRIMARY KEY,
   kb_id VARCHAR(64) NOT NULL,

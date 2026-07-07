@@ -5,7 +5,7 @@
 ## 目录
 
 - `gateway-service`: API 网关健康检查入口
-- `auth-service`: 登录与用户信息演示接口
+- `auth-service`: 单租户多用户注册、登录、JWT 与 refresh session
 - `chat-service`: 会话管理、上下文拼接、真实 SSE 流式聊天
 - `rag-service`: 文档导入、切片、RRF 混合召回、BGE rerank 精排与知识库问答
 - `agent-service`: Java 到 Python Agent 的代理服务
@@ -53,6 +53,7 @@ docker compose up --build
 默认命令会启动完整平台应用、Python Agent、MySQL、Redis、MinIO、Milvus、同时承载 embedding 与 rerank 的 BGE 服务、Nginx。聊天服务优先调用 DeepSeek，DeepSeek 请求失败时自动降级到 Qwen。启动前请配置模型 Key：
 
 ```bash
+export AUTH_JWT_SECRET=本地开发用长随机字符串
 export DEEPSEEK_API_KEY=你的_deepseek_key
 export DEEPSEEK_BASE_URL=https://api.deepseek.com
 export DEEPSEEK_MODEL=deepseek-chat
@@ -96,6 +97,8 @@ export RAG_RERANK_CANDIDATE_TOP_N=40
 
 通过 Nginx 统一入口访问 API 时，直接使用 `http://localhost:8080/api/...`。
 
+认证服务提供 `POST /api/auth/register`、`POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/refresh`、`POST /api/auth/logout`、`PUT /api/users/me`、`PUT /api/users/me/password`。登录成功后客户端应在后续请求中携带 `Authorization: Bearer <accessToken>`。`AUTH_JWT_SECRET` 通过环境变量或 Spring 配置注入，生产环境必须覆盖默认占位值。
+
 聊天流式输出使用模型原生 streaming：`POST /api/chat/stream` 会返回 `meta/token/metrics/error/done` SSE 事件。SSE replay buffer 使用 Redis Stream 保存短期事件，默认 TTL 30 分钟；客户端断线后可携带 `streamId + lastEventId` 重新请求补发缺失事件。Redis 不可用时，单实例会回退到进程内短期 buffer。
 
 ## 核心接口
@@ -116,4 +119,4 @@ export RAG_RERANK_CANDIDATE_TOP_N=40
 - 将 `chat-service` 的 DeepSeek/Qwen 调用增强为可观测、可重试、可计费的模型网关
 - 将 `rag-service` 的 reranker 调用增强为更完整的可观测、限流和熔断能力
 - 将 `python-agent` 的启发式规划替换为 LangGraph 状态图
-- 将 `auth-service` 演示 token 替换为 JWT + RBAC
+- 将 JWT 用户身份接入所有业务服务并补齐管理员接口

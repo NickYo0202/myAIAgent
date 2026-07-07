@@ -1,9 +1,26 @@
 CREATE TABLE user_account (
-  id BIGINT PRIMARY KEY,
-  username VARCHAR(64) NOT NULL,
+  user_id VARCHAR(128) PRIMARY KEY,
+  username VARCHAR(64) NOT NULL UNIQUE,
   password_hash VARCHAR(128) NOT NULL,
+  display_name VARCHAR(128) NOT NULL,
   role VARCHAR(32) NOT NULL,
-  create_time DATETIME NOT NULL
+  status VARCHAR(32) NOT NULL,
+  create_time DATETIME NOT NULL,
+  update_time DATETIME NOT NULL
+);
+
+CREATE TABLE user_session (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  session_id VARCHAR(128) NOT NULL UNIQUE,
+  user_id VARCHAR(128) NOT NULL,
+  refresh_token_hash VARCHAR(128) NOT NULL UNIQUE,
+  status VARCHAR(32) NOT NULL,
+  expires_at DATETIME NOT NULL,
+  create_time DATETIME NOT NULL,
+  update_time DATETIME NOT NULL,
+  revoked_at DATETIME,
+  INDEX idx_user_session_user_id(user_id),
+  INDEX idx_user_session_status(status)
 );
 
 CREATE TABLE chat_session (

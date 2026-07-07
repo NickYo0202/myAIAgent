@@ -1,3 +1,45 @@
+### Register user
+POST http://localhost:8081/api/auth/register
+Content-Type: application/json
+
+{"username":"alice","password":"Password123!","displayName":"Alice"}
+
+### Login user
+POST http://localhost:8081/api/auth/login
+Content-Type: application/json
+
+{"username":"alice","password":"Password123!"}
+
+### Current user
+GET http://localhost:8081/api/auth/me
+Authorization: Bearer {{accessToken}}
+
+### Refresh access token
+POST http://localhost:8081/api/auth/refresh
+Content-Type: application/json
+
+{"refreshToken":"{{refreshToken}}"}
+
+### Logout refresh session
+POST http://localhost:8081/api/auth/logout
+Content-Type: application/json
+
+{"refreshToken":"{{refreshToken}}"}
+
+### Update current user profile
+PUT http://localhost:8081/api/users/me
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"displayName":"Alice Chen"}
+
+### Change current user password
+PUT http://localhost:8081/api/users/me/password
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"oldPassword":"Password123!","newPassword":"NewPassword456!"}
+
 ### Create chat session
 POST http://localhost:8082/api/chat/session
 Content-Type: application/json

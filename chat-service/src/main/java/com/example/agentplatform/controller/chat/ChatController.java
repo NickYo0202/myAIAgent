@@ -89,9 +89,8 @@ public class ChatController {
     public ApiResponse<ChatMessage> send(@RequestBody SendMessageRequest request, ServerWebExchange exchange) {
         CurrentUser currentUser = currentUser(exchange);
         ChatSession session = session(request.sessionId(), "Recovered Chat", currentUser);
-        // 会话级锁只保护同一 session 的并发生成，Redis 不可用时锁实现会 fail-open，主聊天链路仍然可用。
-        ChatLockAttempt lock = sessionLock.tryLock(session.id());
-        if (lock.conflict()) {
+        ChatSessionLease lease = sessionLock.tryLease(session.id());
+        if (lease.conflict()) {
             return ApiResponse.failure("当前会话正在生成中，请稍后再试");
         }
         try {
@@ -115,14 +114,7 @@ public class ChatController {
             redisCache.saveSession(updated, recentMessages(updated, 10));
             return ApiResponse.success(assistantMessage);
         } finally {
-            lock.lock().ifPresent(item -> {
-                try {
-                    if (item.isHeldByCurrentThread()) {
-                        item.unlock();
-                    }
-                } catch (Exception ignored) {
-                }
-            });
+            lease.release();
         }
     }
 
@@ -130,46 +122,79 @@ public class ChatController {
     public ApiResponse<Map<String, Object>> state(@PathVariable("sessionId") String sessionId, ServerWebExchange exchange) {
         CurrentUser currentUser = currentUser(exchange);
         ChatSession session = sessions.get(sessionId);
-        if (session != null) {
-            assertSessionOwner(session, currentUser);
+        if (session == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "session not found");
         }
+        assertSessionOwner(session, currentUser);
         return ApiResponse.success(redisCache.state(sessionId).orElseGet(() -> Map.of("status", "UNKNOWN")));
     }
 
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<Map<String, Object>>> stream(@RequestBody ChatStreamRequest request, ServerWebExchange exchange) {
         CurrentUser currentUser = currentUser(exchange);
-        String streamId = request.streamId() == null || request.streamId().isBlank() ? UUID.randomUUID().toString() : request.streamId();
+        boolean clientProvidedStreamId = request.streamId() != null && !request.streamId().isBlank();
+        String streamId = clientProvidedStreamId ? request.streamId() : UUID.randomUUID().toString();
         if (request.lastEventId() != null) {
             assertStreamOwner(streamId, currentUser);
             return Flux.fromIterable(replayBuffer.replayOrError(streamId, request.lastEventId()))
                     .map(this::toSse);
         }
         ChatSession session = session(request.sessionId(), "Stream Chat", currentUser);
-        ChatMessage userMessage = new ChatMessage(UUID.randomUUID().toString(), "user", request.content(), estimateTokens(request.content()), false, Map.of(), Instant.now());
-        session.messages().add(userMessage);
-        List<ChatMessage> recent = recentMessages(session, 10);
-        QueryRewriteResult rewriteResult = queryRewriteService.rewriteDetailed(request.content(), recent, session.summary());
-        String rewrittenQuery = rewriteResult.rewrittenQuery();
-        List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70, currentUser.userId());
-        String memoryContext = longTermMemoryService.buildPromptContext(memories, currentUser.userId());
-        List<Map<String, Object>> chunks = retrieveKnowledge(request.sessionId(), request.content(), rewrittenQuery);
-        queryRewriteMetrics.recordRetrieval(rewriteResult, !chunks.isEmpty());
-        ActiveChatStream active = new ActiveChatStream(session.id(), currentUser.userId(), userMessage.id(), new StringBuilder(), new AtomicBoolean(false), new AtomicBoolean(false), new ConcurrentHashMap<>());
-        streamRegistry.register(streamId, active);
-        redisCache.markGenerating(session.id());
+        ChatSessionLease lease = sessionLock.tryLease(session.id());
+        if (lease.conflict()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "当前会话正在生成中，请稍后再试");
+        }
+        boolean ownerReserved = false;
+        boolean activeRegistered = false;
+        try {
+            reserveStreamOwner(streamId, currentUser);
+            ownerReserved = true;
+            ChatMessage userMessage = new ChatMessage(UUID.randomUUID().toString(), "user", request.content(), estimateTokens(request.content()), false, Map.of(), Instant.now());
+            ActiveChatStream active = new ActiveChatStream(session.id(), currentUser.userId(), userMessage.id(), new StringBuilder(), new AtomicBoolean(false), new AtomicBoolean(false), new ConcurrentHashMap<>());
+            if (!streamRegistry.register(streamId, active)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "stream already exists");
+            }
+            activeRegistered = true;
+            session.messages().add(userMessage);
+            List<ChatMessage> recent = recentMessages(session, 10);
+            QueryRewriteResult rewriteResult = queryRewriteService.rewriteDetailed(request.content(), recent, session.summary());
+            String rewrittenQuery = rewriteResult.rewrittenQuery();
+            List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70, currentUser.userId());
+            String memoryContext = longTermMemoryService.buildPromptContext(memories, currentUser.userId());
+            List<Map<String, Object>> chunks = retrieveKnowledge(request.sessionId(), request.content(), rewrittenQuery);
+            queryRewriteMetrics.recordRetrieval(rewriteResult, !chunks.isEmpty());
+            redisCache.markGenerating(session.id());
 
-        Flux<ChatStreamEvent> events = chunks.isEmpty()
-                ? unknownStream()
-                : modelStreamService.stream(request.model(), buildGroundedPrompt(request.content(), rewrittenQuery, session.summary(), recent, memoryContext, chunks), streamId);
+            Flux<ChatStreamEvent> events = chunks.isEmpty()
+                    ? unknownStream()
+                    : modelStreamService.stream(request.model(), buildGroundedPrompt(request.content(), rewrittenQuery, session.summary(), recent, memoryContext, chunks), streamId);
 
-        return events
-                .takeUntilOther(cancelSignal(streamId, active))
-                .onErrorResume(error -> Flux.just(new ChatStreamEvent(nextReplayId(streamId), ChatStreamEventType.ERROR, Map.of("message", error.getMessage()))))
-                .doOnNext(event -> handleStreamEvent(streamId, active, event))
-                .doOnCancel(() -> active.cancelled().set(true))
-                .doFinally(signalType -> finishStream(streamId, session, active))
-                .map(this::toSse);
+            return events
+                    .takeUntilOther(cancelSignal(streamId, active))
+                    .onErrorResume(error -> Flux.just(new ChatStreamEvent(nextReplayId(streamId), ChatStreamEventType.ERROR, Map.of("message", error.getMessage()))))
+                    .doOnNext(event -> {
+                        lease.refresh();
+                        handleStreamEvent(streamId, active, event);
+                    })
+                    .doOnCancel(() -> active.cancelled().set(true))
+                    .doFinally(signalType -> {
+                        try {
+                            finishStream(streamId, session, active);
+                        } finally {
+                            lease.release();
+                        }
+                    })
+                    .map(this::toSse);
+        } catch (RuntimeException | Error exception) {
+            if (activeRegistered) {
+                streamRegistry.removeActive(streamId);
+            }
+            if (ownerReserved) {
+                replayBuffer.releaseOwner(streamId, currentUser.userId());
+            }
+            lease.release();
+            throw exception;
+        }
     }
 
     @PostMapping("/stream/{streamId}/cancel")
@@ -237,21 +262,25 @@ public class ChatController {
 
     private void finishStream(String streamId, ChatSession session, ActiveChatStream active) {
         if (!active.saved().compareAndSet(false, true)) {
+            streamRegistry.removeActive(streamId);
             return;
         }
-        String answer = active.answer().toString();
-        String status = active.cancelled().get() ? "cancelled" : "completed";
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        metadata.put("streamId", streamId);
-        metadata.put("streamStatus", status);
-        metadata.putAll(active.metrics());
-        ChatMessage assistantMessage = new ChatMessage(UUID.randomUUID().toString(), "assistant", answer, estimateTokens(answer), false, metadata, Instant.now());
-        session.messages().add(assistantMessage);
-        ChatSession updated = updateSession(session, memoryService.updateSummaryIfNeeded(session));
-        longTermMemoryService.captureAfterChat(updated, active.userMessageId(), lastUserContent(session), answer, active.userId());
-        memoryStore.saveSessions(sessions);
-        redisCache.saveSession(updated, recentMessages(updated, 10));
-        streamRegistry.removeActive(streamId);
+        try {
+            String answer = active.answer().toString();
+            String status = active.cancelled().get() ? "cancelled" : "completed";
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadata.put("streamId", streamId);
+            metadata.put("streamStatus", status);
+            metadata.putAll(active.metrics());
+            ChatMessage assistantMessage = new ChatMessage(UUID.randomUUID().toString(), "assistant", answer, estimateTokens(answer), false, metadata, Instant.now());
+            session.messages().add(assistantMessage);
+            ChatSession updated = updateSession(session, memoryService.updateSummaryIfNeeded(session));
+            longTermMemoryService.captureAfterChat(updated, active.userMessageId(), lastUserContent(session), answer, active.userId());
+            memoryStore.saveSessions(sessions);
+            redisCache.saveSession(updated, recentMessages(updated, 10));
+        } finally {
+            streamRegistry.removeActive(streamId);
+        }
     }
 
     private String lastUserContent(ChatSession session) {
@@ -373,10 +402,32 @@ public class ChatController {
     }
 
     private void assertStreamOwner(String streamId, CurrentUser currentUser) {
-        streamRegistry.owner(streamId)
-                .filter(owner -> !owner.equals(currentUser.userId()) && !currentUser.isAdmin())
-                .ifPresent(owner -> {
-                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
-                });
+        String owner = streamRegistry.owner(streamId)
+                .or(() -> replayBuffer.owner(streamId))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "stream not found"));
+        if (!owner.equals(currentUser.userId()) && !currentUser.isAdmin()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
+        }
     }
+
+    private void reserveStreamOwner(String streamId, CurrentUser currentUser) {
+        Optional<String> existingOwner = streamRegistry.owner(streamId).or(() -> replayBuffer.owner(streamId));
+        if (existingOwner.isPresent()) {
+            if (!existingOwner.get().equals(currentUser.userId()) && !currentUser.isAdmin()) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
+            }
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "stream already exists");
+        }
+        if (replayBuffer.streamExists(streamId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "stream already exists");
+        }
+        if (!replayBuffer.reserveOwner(streamId, currentUser.userId())) {
+            Optional<String> reservedOwner = streamRegistry.owner(streamId).or(() -> replayBuffer.owner(streamId));
+            if (reservedOwner.isPresent() && !reservedOwner.get().equals(currentUser.userId()) && !currentUser.isAdmin()) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
+            }
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "stream already exists");
+        }
+    }
+
 }

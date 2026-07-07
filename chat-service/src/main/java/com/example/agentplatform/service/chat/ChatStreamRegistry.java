@@ -9,16 +9,12 @@ import java.util.concurrent.ConcurrentMap;
 @Component
 public class ChatStreamRegistry {
     private final ConcurrentMap<String, ActiveChatStream> activeStreams = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, String> streamOwners = new ConcurrentHashMap<>();
 
-    public void register(String streamId, ActiveChatStream activeStream) {
+    public boolean register(String streamId, ActiveChatStream activeStream) {
         if (streamId == null || streamId.isBlank() || activeStream == null) {
-            return;
+            return false;
         }
-        activeStreams.put(streamId, activeStream);
-        if (activeStream.userId() != null && !activeStream.userId().isBlank()) {
-            streamOwners.put(streamId, activeStream.userId());
-        }
+        return activeStreams.putIfAbsent(streamId, activeStream) == null;
     }
 
     public Optional<ActiveChatStream> active(String streamId) {
@@ -36,7 +32,7 @@ public class ChatStreamRegistry {
         if (active != null && active.userId() != null && !active.userId().isBlank()) {
             return Optional.of(active.userId());
         }
-        return Optional.ofNullable(streamOwners.get(streamId));
+        return Optional.empty();
     }
 
     public void removeActive(String streamId) {

@@ -10,6 +10,7 @@ class AgentRedisKeysTest {
         AgentRedisKeys keys = new AgentRedisKeys("DEV");
 
         assertEquals("agent:dev:chat:session:s-1:recent", keys.chatRecent("s-1"));
+        assertEquals("agent:dev:chat:stream:stream-1:owner", keys.chatStreamOwner("stream-1"));
         assertEquals("agent:dev:kb:version:default", keys.kbVersion("default"));
         assertTrue(keys.embedding("bge-small", "hello").startsWith("agent:dev:embedding:bge-small:"));
     }

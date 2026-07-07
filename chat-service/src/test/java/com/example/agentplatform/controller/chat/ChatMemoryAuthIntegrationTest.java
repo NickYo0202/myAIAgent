@@ -12,6 +12,7 @@ import com.example.agentplatform.service.chat.ModelStreamService;
 import com.example.agentplatform.service.chat.QueryRewriteMetrics;
 import com.example.agentplatform.service.chat.QueryRewriteService;
 import com.example.agentplatform.util.chat.redis.ChatLockAttempt;
+import com.example.agentplatform.util.chat.redis.ChatSessionLease;
 import com.example.agentplatform.util.chat.redis.ChatRedisCache;
 import com.example.agentplatform.util.chat.redis.ChatSessionLock;
 import com.example.agentplatform.dao.chat.ChatMemoryStore;
@@ -40,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -103,6 +105,43 @@ class ChatMemoryAuthIntegrationTest {
     }
 
     @Test
+    void sendReturnsFailureWhenSessionIsAlreadyGenerating() throws Exception {
+        Fixtures fixtures = fixtures();
+        when(fixtures.sessionLock().tryLease(anyString())).thenReturn(ChatSessionLease.conflicted());
+        WebTestClient client = client(fixtures);
+
+        String sessionId = createSession(client, userToken("user-a"), "busy");
+
+        client.post()
+                .uri("/api/chat/send")
+                .header("Authorization", "Bearer " + userToken("user-a"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("sessionId", sessionId, "content", "hello"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo(-1);
+
+        verify(fixtures.queryRewriteService(), never()).rewriteDetailed(anyString(), anyList(), anyString());
+    }
+
+    @Test
+    void sessionStateDoesNotReadRedisWhenSessionIsUnknown() {
+        Fixtures fixtures = fixtures();
+        WebTestClient client = client(fixtures);
+
+        client.get()
+                .uri("/api/chat/session/{sessionId}/state", "missing-session")
+                .header("Authorization", "Bearer " + userToken("user-a"))
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo(-1);
+
+        verify(fixtures.redisCache(), never()).state(anyString());
+    }
+
+    @Test
     void userCannotCancelAnotherUsersActiveStream() {
         Fixtures fixtures = fixtures();
         fixtures.streamRegistry().register("stream-a", new ActiveChatStream(
@@ -123,6 +162,152 @@ class ChatMemoryAuthIntegrationTest {
                 .expectStatus().isForbidden()
                 .expectBody()
                 .jsonPath("$.code").isEqualTo(-1);
+    }
+
+    @Test
+    void userCannotCancelStreamWhenOwnerIsUnknown() {
+        Fixtures fixtures = fixtures();
+        WebTestClient client = client(fixtures);
+
+        client.post()
+                .uri("/api/chat/stream/{streamId}/cancel", "missing-stream")
+                .header("Authorization", "Bearer " + userToken("user-a"))
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo(-1);
+
+        verify(fixtures.replayBuffer(), never()).cancel(anyString());
+        verify(fixtures.modelStreamService(), never()).cancel(anyString());
+    }
+
+    @Test
+    void streamReplayRequiresKnownOwnerBeforeReadingReplayBuffer() {
+        Fixtures fixtures = fixtures();
+        WebTestClient client = client(fixtures);
+
+        client.post()
+                .uri("/api/chat/stream")
+                .header("Authorization", "Bearer " + userToken("user-a"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("streamId", "missing-stream", "lastEventId", 0, "sessionId", "session-a", "content", "hello"))
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo(-1);
+
+        verify(fixtures.replayBuffer(), never()).replayOrError(anyString(), anyLong());
+    }
+
+    @Test
+    void streamReplayRejectsDifferentReplayOwner() {
+        Fixtures fixtures = fixtures();
+        when(fixtures.replayBuffer().owner("stream-a")).thenReturn(Optional.of("user-a"));
+        WebTestClient client = client(fixtures);
+
+        client.post()
+                .uri("/api/chat/stream")
+                .header("Authorization", "Bearer " + userToken("user-b"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("streamId", "stream-a", "lastEventId", 0, "sessionId", "session-b", "content", "hello"))
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo(-1);
+
+        verify(fixtures.replayBuffer(), never()).replayOrError(anyString(), anyLong());
+    }
+
+    @Test
+    void userCannotStartNewStreamUsingAnotherUsersActiveStreamId() {
+        Fixtures fixtures = fixtures();
+        fixtures.streamRegistry().register("stream-a", new ActiveChatStream(
+                "session-a",
+                "user-a",
+                "message-a",
+                new StringBuilder(),
+                new AtomicBoolean(false),
+                new AtomicBoolean(false),
+                new ConcurrentHashMap<>()
+        ));
+        WebTestClient client = client(fixtures);
+
+        client.post()
+                .uri("/api/chat/stream")
+                .header("Authorization", "Bearer " + userToken("user-b"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("streamId", "stream-a", "sessionId", "session-b", "content", "hello"))
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo(-1);
+
+        verify(fixtures.replayBuffer(), never()).reserveOwner(eq("stream-a"), eq("user-b"));
+    }
+
+    @Test
+    void userCannotStartNewStreamUsingAnotherUsersReplayStreamId() {
+        Fixtures fixtures = fixtures();
+        when(fixtures.replayBuffer().owner("stream-a")).thenReturn(Optional.of("user-a"));
+        WebTestClient client = client(fixtures);
+
+        client.post()
+                .uri("/api/chat/stream")
+                .header("Authorization", "Bearer " + userToken("user-b"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("streamId", "stream-a", "sessionId", "session-b", "content", "hello"))
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo(-1);
+
+        verify(fixtures.replayBuffer(), never()).reserveOwner(eq("stream-a"), eq("user-b"));
+    }
+
+    @Test
+    void userCannotStartNewStreamUsingExistingOwnStreamId() {
+        Fixtures fixtures = fixtures();
+        fixtures.streamRegistry().register("stream-a", new ActiveChatStream(
+                "session-a",
+                "user-a",
+                "message-a",
+                new StringBuilder(),
+                new AtomicBoolean(false),
+                new AtomicBoolean(false),
+                new ConcurrentHashMap<>()
+        ));
+        WebTestClient client = client(fixtures);
+
+        client.post()
+                .uri("/api/chat/stream")
+                .header("Authorization", "Bearer " + userToken("user-a"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("streamId", "stream-a", "sessionId", "session-a", "content", "hello"))
+                .exchange()
+                .expectStatus().isEqualTo(409)
+                .expectBody()
+                .jsonPath("$.code").isEqualTo(-1);
+
+        verify(fixtures.replayBuffer(), never()).reserveOwner(eq("stream-a"), eq("user-a"));
+    }
+
+    @Test
+    void streamReturnsConflictWhenSessionIsAlreadyGenerating() {
+        Fixtures fixtures = fixtures();
+        when(fixtures.sessionLock().tryLease(anyString())).thenReturn(ChatSessionLease.conflicted());
+        WebTestClient client = client(fixtures);
+
+        client.post()
+                .uri("/api/chat/stream")
+                .header("Authorization", "Bearer " + userToken("user-a"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("sessionId", "session-a", "content", "hello"))
+                .exchange()
+                .expectStatus().isEqualTo(409)
+                .expectBody()
+                .jsonPath("$.code").isEqualTo(-1);
+
+        verify(fixtures.replayBuffer(), never()).reserveOwner(anyString(), anyString());
     }
 
     @Test
@@ -213,6 +398,7 @@ class ChatMemoryAuthIntegrationTest {
         when(redisCache.state(anyString())).thenReturn(Optional.of(Map.of("status", "IDLE")));
         ChatSessionLock sessionLock = mock(ChatSessionLock.class);
         when(sessionLock.tryLock(anyString())).thenReturn(new ChatLockAttempt(Optional.empty(), false));
+        when(sessionLock.tryLease(anyString())).thenReturn(ChatSessionLease.unlocked());
 
         QueryRewriteService queryRewriteService = mock(QueryRewriteService.class);
         QueryRewriteMetrics queryRewriteMetrics = mock(QueryRewriteMetrics.class);
@@ -234,7 +420,7 @@ class ChatMemoryAuthIntegrationTest {
         );
         MemoryController memoryController = new MemoryController(longTermMemoryService, memoryStore);
         AdminMemoryController adminMemoryController = new AdminMemoryController(longTermMemoryService);
-        return new Fixtures(chatController, memoryController, adminMemoryController, longTermMemoryService, streamRegistry);
+        return new Fixtures(chatController, memoryController, adminMemoryController, longTermMemoryService, streamRegistry, replayBuffer, redisCache, modelStreamService, sessionLock, queryRewriteService);
     }
 
     private String createSession(WebTestClient client, String token, String title) throws Exception {
@@ -294,6 +480,11 @@ class ChatMemoryAuthIntegrationTest {
                             MemoryController memoryController,
                             AdminMemoryController adminMemoryController,
                             LongTermMemoryService longTermMemoryService,
-                            ChatStreamRegistry streamRegistry) {
+                            ChatStreamRegistry streamRegistry,
+                            ChatStreamReplayBuffer replayBuffer,
+                            ChatRedisCache redisCache,
+                            ModelStreamService modelStreamService,
+                            ChatSessionLock sessionLock,
+                            QueryRewriteService queryRewriteService) {
     }
 }

@@ -50,6 +50,14 @@ let activeStream = null;
 let currentView = "chat";
 let authMode = "login";
 let refreshPromise = null;
+let authChecking = true;
+
+class AuthExpiredError extends Error {
+  constructor(message = "登录已过期，请重新登录。") {
+    super(message);
+    this.name = "AuthExpiredError";
+  }
+}
 
 function isAuthenticated() {
   return Boolean(localStorage.getItem(STORAGE_KEYS.accessToken));
@@ -117,7 +125,7 @@ function setAuthMode(nextMode) {
 
 function renderAuthState() {
   const user = getCurrentUser();
-  const loggedIn = isAuthenticated() && Boolean(user);
+  const loggedIn = !authChecking && isAuthenticated() && Boolean(user);
   workspace.dataset.auth = loggedIn ? "ready" : "locked";
   authPanel.hidden = loggedIn;
   logoutButton.hidden = !loggedIn;
@@ -132,10 +140,10 @@ function renderAuthState() {
     authBanner.textContent = `${displayName}${user.status ? ` · ${user.status}` : ""}`;
     title.textContent = titles[currentView];
   } else {
-    authUserName.textContent = "未登录";
-    authUserMeta.textContent = "请先登录";
-    authBanner.textContent = "未登录";
-    title.textContent = "登录以继续";
+    authUserName.textContent = authChecking ? "校验登录态" : "未登录";
+    authUserMeta.textContent = authChecking ? "请稍候" : "请先登录";
+    authBanner.textContent = authChecking ? "校验登录态" : "未登录";
+    title.textContent = authChecking ? "正在校验登录态" : "登录以继续";
     document.querySelectorAll(".panel").forEach((panel) => panel.classList.remove("active"));
   }
 }
@@ -194,8 +202,10 @@ async function refreshAccessToken() {
 }
 
 async function handleAuthExpired(message = "登录已过期，请重新登录。") {
+  authChecking = false;
   clearAuthState();
   if (activeStream) {
+    activeStream.abortReason = "auth";
     activeStream.controller.abort();
     activeStream = null;
     stopStreamButton.hidden = true;
@@ -224,11 +234,11 @@ async function fetchWithAuth(url, options = {}, requestOptions = {}) {
     const refreshed = await refreshAccessToken();
     if (!refreshed) {
       await handleAuthExpired();
-      throw new Error("登录已过期，请重新登录。");
+      throw new AuthExpiredError();
     }
   } catch (error) {
     await handleAuthExpired(error.message || "登录已过期，请重新登录。");
-    throw error;
+    throw new AuthExpiredError(error.message || "登录已过期，请重新登录。");
   }
   return fetchWithAuth(url, options, {...requestOptions, retryOnUnauthorized: false});
 }
@@ -420,6 +430,9 @@ async function streamChat(content) {
     setStatus(`完成 · ${tokenCount} tokens · ${elapsedMs} ms`, "ok");
     return {content: answer, time: new Date()};
   } catch (error) {
+    if (error instanceof AuthExpiredError) {
+      throw error;
+    }
     if (controller.signal.aborted) {
       setStatus(`已停止 · ${tokenCount} tokens`, "idle");
       return {content: answer, time: new Date()};
@@ -516,6 +529,9 @@ async function runAgent(content) {
     await consumeSse(await postStream(), applyEvent);
     return {content: answer, time: new Date()};
   } catch (error) {
+    if (error instanceof AuthExpiredError) {
+      throw error;
+    }
     if (controller.signal.aborted) {
       setStatus("已停止", "idle");
       return {content: answer, time: new Date()};
@@ -541,7 +557,7 @@ function activateView(view) {
   currentView = view;
   navButtons.forEach((button) => button.classList.toggle("active", button.dataset.view === view));
   workspace.dataset.view = view;
-  if (!isAuthenticated() || !getCurrentUser()) {
+  if (authChecking || !isAuthenticated() || !getCurrentUser()) {
     renderAuthState();
     return;
   }
@@ -599,6 +615,7 @@ loginForm.addEventListener("submit", async (event) => {
       body: JSON.stringify({username, password}),
     }, {attachAuth: false, retryOnUnauthorized: false});
     persistAuthSession(authTokens);
+    authChecking = false;
     loginPassword.value = "";
     renderAuthState();
     setAuthFeedback("登录成功。", "ok");
@@ -656,20 +673,24 @@ logoutButton.addEventListener("click", async () => {
 
 async function restoreAuthSession() {
   if (!localStorage.getItem(STORAGE_KEYS.accessToken)) {
+    authChecking = false;
     renderAuthState();
     setAuthMode(authMode);
     setStatus("未登录", "idle");
     return;
   }
   setStatus("校验登录态", "busy");
+  setAuthFeedback("正在校验登录态...", "idle");
   try {
     const user = await requestJson("/api/auth/me", {method: "GET"});
     setCurrentUser(user);
+    authChecking = false;
     renderAuthState();
     setAuthFeedback("登录态已恢复。", "ok");
     activateView(currentView);
     setStatus("已登录", "ok");
   } catch (error) {
+    authChecking = false;
     await handleAuthExpired(error.message || "登录校验失败，请重新登录。");
   }
 }
@@ -1640,5 +1661,4 @@ addMessage("assistant", "本地演示台已就绪。对话、知识库和文生�
 addImageMessage("assistant", "输入一句图片描述，我会调用后端文生图大模型返回图片。");
 setAuthMode("login");
 renderAuthState();
-activateView(currentView);
 restoreAuthSession();

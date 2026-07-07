@@ -40,16 +40,23 @@ body {
 .auth-card-head {
   display: grid;
   gap: 4px;
+  min-width: 0;
 }
 
 .auth-card-head strong {
+  overflow: hidden;
   color: #f7fbfc;
   font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .auth-card-head span {
+  overflow: hidden;
   color: #9fb7bf;
   font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sidebar-button {
@@ -99,6 +106,15 @@ header {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
+}
+
+#auth-banner {
+  display: block;
+  max-width: min(42vw, 360px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .eyebrow {

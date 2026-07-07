@@ -1,6 +1,10 @@
 package com.example.agentplatform;
 
 import com.example.agentplatform.common.web.ApiResponse;
+import com.example.agentplatform.common.auth.CurrentUser;
+import com.example.agentplatform.common.auth.JwtAuthProperties;
+import com.example.agentplatform.common.auth.JwtAuthenticationException;
+import com.example.agentplatform.common.auth.JwtTokenParser;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
@@ -8,22 +12,36 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.server.ServerWebExchange;
+import org.springframework.web.server.WebFilter;
+import org.springframework.web.server.WebFilterChain;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -42,10 +60,90 @@ public class AgentApplication {
     }
 }
 
+@Configuration
+@EnableConfigurationProperties(JwtAuthProperties.class)
+class AgentAuthConfiguration {
+    @Bean
+    JwtTokenParser jwtTokenParser(ObjectMapper objectMapper, JwtAuthProperties properties) {
+        return new JwtTokenParser(objectMapper, properties);
+    }
+}
+
+final class AgentCurrentUserExchange {
+    static final String ATTRIBUTE = AgentCurrentUserExchange.class.getName() + ".currentUser";
+
+    private AgentCurrentUserExchange() {
+    }
+
+    static void put(ServerWebExchange exchange, CurrentUser currentUser) {
+        exchange.getAttributes().put(ATTRIBUTE, currentUser);
+    }
+
+    static CurrentUser required(ServerWebExchange exchange) {
+        Object value = exchange.getAttribute(ATTRIBUTE);
+        if (value instanceof CurrentUser currentUser) {
+            return currentUser;
+        }
+        throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "missing current user");
+    }
+}
+
+@org.springframework.stereotype.Component
+class AgentAuthWebFilter implements WebFilter {
+    private final JwtTokenParser jwtTokenParser;
+    private final ObjectMapper objectMapper;
+
+    AgentAuthWebFilter(JwtTokenParser jwtTokenParser, ObjectMapper objectMapper) {
+        this.jwtTokenParser = jwtTokenParser;
+        this.objectMapper = objectMapper;
+    }
+
+    @Override
+    public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
+        String path = exchange.getRequest().getPath().pathWithinApplication().value();
+        if (!path.startsWith("/api/")) {
+            return chain.filter(exchange);
+        }
+        try {
+            CurrentUser currentUser = jwtTokenParser.parseBearerToken(exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION));
+            if (path.startsWith("/api/admin/") && !currentUser.isAdmin()) {
+                return writeError(exchange.getResponse(), HttpStatus.FORBIDDEN, "forbidden");
+            }
+            AgentCurrentUserExchange.put(exchange, currentUser);
+            return chain.filter(exchange);
+        } catch (JwtAuthenticationException exception) {
+            HttpStatus status = HttpStatus.resolve(exception.statusCode());
+            return writeError(exchange.getResponse(), status == null ? HttpStatus.UNAUTHORIZED : status, exception.getMessage());
+        }
+    }
+
+    private Mono<Void> writeError(ServerHttpResponse response, HttpStatus status, String message) {
+        response.setStatusCode(status);
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        byte[] bytes;
+        try {
+            bytes = objectMapper.writeValueAsBytes(ApiResponse.failure(message == null || message.isBlank() ? status.getReasonPhrase() : message));
+        } catch (Exception exception) {
+            bytes = ("{\"code\":-1,\"message\":\"" + status.getReasonPhrase() + "\",\"data\":null}").getBytes(StandardCharsets.UTF_8);
+        }
+        return response.writeWith(Mono.just(response.bufferFactory().wrap(bytes)));
+    }
+}
+
+@RestControllerAdvice(basePackages = "com.example.agentplatform")
+class AgentApiExceptionHandler {
+    @ExceptionHandler(ResponseStatusException.class)
+    org.springframework.http.ResponseEntity<ApiResponse<Void>> status(ResponseStatusException exception) {
+        String message = exception.getReason() == null || exception.getReason().isBlank()
+                ? HttpStatus.valueOf(exception.getStatusCode().value()).getReasonPhrase()
+                : exception.getReason();
+        return org.springframework.http.ResponseEntity.status(exception.getStatusCode()).body(ApiResponse.failure(message));
+    }
+}
+
 @RestController
 @RequestMapping("/api/agents")
 class AgentController {
-    private static final String DEFAULT_USER = "demo-user";
     private static final String DEFAULT_SESSION = "frontend-demo";
 
     private final WebClient webClient;
@@ -64,8 +162,10 @@ class AgentController {
     }
 
     @PostMapping("/execute")
-    Mono<ApiResponse<Map<String, Object>>> execute(@RequestBody AgentRunRequest request) {
-        AgentRunRequest normalized = normalize(request);
+    Mono<ApiResponse<Map<String, Object>>> execute(@RequestBody AgentRunRequest request, ServerWebExchange exchange) {
+        CurrentUser currentUser = currentUser(exchange);
+        AgentRunRequest normalized = normalize(request, currentUser);
+        reserveRun(normalized);
         return webClient.post()
                 .uri("/agent/execute")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -73,21 +173,25 @@ class AgentController {
                 .retrieve()
                 .bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String, Object>>() {})
                 .map(response -> {
-                    repository.saveRunFromResponse(response, normalized.input());
-                    return ApiResponse.success(response);
+                    Map<String, Object> sanitized = sanitizeResponse(response, normalized);
+                    repository.saveRunFromResponse(sanitized, normalized.input());
+                    return ApiResponse.success(sanitized);
                 });
     }
 
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    Flux<ServerSentEvent<Map<String, Object>>> stream(@RequestBody AgentRunRequest request) {
-        AgentRunRequest normalized = normalize(request);
+    Flux<ServerSentEvent<Map<String, Object>>> stream(@RequestBody AgentRunRequest request, ServerWebExchange exchange) {
+        CurrentUser currentUser = currentUser(exchange);
+        AgentRunRequest normalized = normalize(request, currentUser);
         if (normalized.lastEventId() != null && normalized.lastEventId() > 0) {
+            assertRunOwner(normalized.runId(), currentUser);
             return Flux.fromIterable(replay(normalized.runId(), normalized.lastEventId()))
                     .map(event -> ServerSentEvent.<Map<String, Object>>builder(event.data())
                             .id(Long.toString(event.id()))
                             .event(event.type())
                             .build());
         }
+        reserveRun(normalized);
         return webClient.post()
                 .uri("/agent/stream")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -97,11 +201,12 @@ class AgentController {
                 .bodyToFlux(String.class)
                 .flatMapIterable(this::parseSseChunk)
                 .map(event -> {
-                    persistStreamEvent(normalized, event);
-                    appendReplay(normalized.runId(), event);
-                    return ServerSentEvent.<Map<String, Object>>builder(event.data())
-                            .id(Long.toString(event.id()))
-                            .event(event.type())
+                    AgentStreamEvent sanitized = sanitizeStreamEvent(normalized, event);
+                    persistStreamEvent(normalized, sanitized);
+                    appendReplay(normalized.runId(), sanitized);
+                    return ServerSentEvent.<Map<String, Object>>builder(sanitized.data())
+                            .id(Long.toString(sanitized.id()))
+                            .event(sanitized.type())
                             .build();
                 });
     }
@@ -116,22 +221,35 @@ class AgentController {
     }
 
     @GetMapping("/runs/{runId}")
-    ApiResponse<AgentRunHistory> run(@PathVariable String runId) {
-        return ApiResponse.success(repository.history(runId));
+    ApiResponse<AgentRunHistory> run(@PathVariable String runId, ServerWebExchange exchange) {
+        CurrentUser currentUser = currentUser(exchange);
+        AgentRunHistory history = historyOr404(runId);
+        assertOwner(history.run(), currentUser);
+        return ApiResponse.success(history);
     }
 
     @GetMapping("/sessions/{sessionId}/runs")
-    ApiResponse<List<AgentToolCallRun>> sessionRuns(@PathVariable String sessionId) {
-        return ApiResponse.success(repository.listBySession(sessionId));
+    ApiResponse<List<AgentToolCallRun>> sessionRuns(@PathVariable String sessionId, ServerWebExchange exchange) {
+        return ApiResponse.success(repository.listBySessionAndUser(sessionId, currentUser(exchange).userId()));
+    }
+
+    @GetMapping("/runs")
+    ApiResponse<List<AgentToolCallRun>> runs(ServerWebExchange exchange) {
+        return ApiResponse.success(repository.listByUser(currentUser(exchange).userId()));
     }
 
     @GetMapping("/users/{userId}/runs")
-    ApiResponse<List<AgentToolCallRun>> userRuns(@PathVariable String userId) {
+    ApiResponse<List<AgentToolCallRun>> userRuns(@PathVariable String userId, ServerWebExchange exchange) {
+        CurrentUser currentUser = currentUser(exchange);
+        if (!currentUser.isAdmin()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
+        }
         return ApiResponse.success(repository.listByUser(userId));
     }
 
     @PostMapping("/stream/{runId}/cancel")
-    Mono<ApiResponse<Map<String, Object>>> cancel(@PathVariable String runId) {
+    Mono<ApiResponse<Map<String, Object>>> cancel(@PathVariable String runId, ServerWebExchange exchange) {
+        assertRunOwner(runId, currentUser(exchange));
         writeCancel(runId);
         repository.updateStatus(runId, "CANCELLED");
         return webClient.post()
@@ -142,15 +260,36 @@ class AgentController {
                 .map(ApiResponse::success);
     }
 
-    private AgentRunRequest normalize(AgentRunRequest request) {
+    private AgentRunRequest normalize(AgentRunRequest request, CurrentUser currentUser) {
         String runId = request.runId() == null || request.runId().isBlank() ? UUID.randomUUID().toString() : request.runId();
-        String userId = request.userId() == null || request.userId().isBlank() ? DEFAULT_USER : request.userId();
+        String userId = currentUser.userId();
         String sessionId = request.sessionId() == null || request.sessionId().isBlank() ? DEFAULT_SESSION : request.sessionId();
         String mode = request.mode() == null || request.mode().isBlank() ? "plan_execute" : request.mode();
         Map<String, Object> context = request.context() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(request.context());
-        context.putIfAbsent("userId", userId);
-        context.putIfAbsent("sessionId", sessionId);
+        context.put("userId", userId);
+        context.put("sessionId", sessionId);
         return new AgentRunRequest(request.input(), mode, context, userId, sessionId, runId, request.lastEventId());
+    }
+
+    private Map<String, Object> sanitizeResponse(Map<String, Object> response, AgentRunRequest request) {
+        Map<String, Object> sanitized = response == null ? new LinkedHashMap<>() : new LinkedHashMap<>(response);
+        sanitized.put("run_id", request.runId());
+        sanitized.put("user_id", request.userId());
+        sanitized.put("session_id", request.sessionId());
+        sanitized.put("mode", request.mode());
+        return sanitized;
+    }
+
+    private AgentStreamEvent sanitizeStreamEvent(AgentRunRequest request, AgentStreamEvent event) {
+        if (!"meta".equals(event.type())) {
+            return event;
+        }
+        Map<String, Object> data = new LinkedHashMap<>(event.data());
+        data.put("run_id", request.runId());
+        data.put("user_id", request.userId());
+        data.put("session_id", request.sessionId());
+        data.put("mode", request.mode());
+        return new AgentStreamEvent(event.id(), event.type(), data);
     }
 
     private void persistStreamEvent(AgentRunRequest request, AgentStreamEvent event) {
@@ -279,6 +418,38 @@ class AgentController {
         return "agent:dev:agent:run:" + runId + ":cancel";
     }
 
+    private CurrentUser currentUser(ServerWebExchange exchange) {
+        return AgentCurrentUserExchange.required(exchange);
+    }
+
+    private void assertRunOwner(String runId, CurrentUser currentUser) {
+        AgentRunHistory history = historyOr404(runId);
+        assertOwner(history.run(), currentUser);
+    }
+
+    private void reserveRun(AgentRunRequest request) {
+        if (!repository.reserveRun(request.runId(), request.userId(), request.sessionId(), request.mode(), request.input())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
+        }
+    }
+
+    private AgentRunHistory historyOr404(String runId) {
+        try {
+            return repository.history(runId);
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, exception.getMessage());
+        }
+    }
+
+    private void assertOwner(AgentToolCallRun run, CurrentUser currentUser) {
+        if (run == null || run.userId() == null || !run.userId().equals(currentUser.userId())) {
+            if (currentUser != null && currentUser.isAdmin()) {
+                return;
+            }
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> castMap(Object value) {
         if (value instanceof Map<?, ?> source) {
@@ -291,6 +462,30 @@ class AgentController {
 
     private String string(Object value, String fallback) {
         return value == null || String.valueOf(value).isBlank() ? fallback : String.valueOf(value);
+    }
+}
+
+@RestController
+@RequestMapping("/api/admin/agents")
+class AgentAdminController {
+    private final AgentToolCallRepository repository;
+
+    AgentAdminController(AgentToolCallRepository repository) {
+        this.repository = repository;
+    }
+
+    @GetMapping("/users/{userId}/runs")
+    ApiResponse<List<AgentToolCallRun>> userRuns(@PathVariable String userId) {
+        return ApiResponse.success(repository.listByUser(userId));
+    }
+
+    @GetMapping("/runs/{runId}")
+    ApiResponse<AgentRunHistory> run(@PathVariable String runId) {
+        try {
+            return ApiResponse.success(repository.history(runId));
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, exception.getMessage());
+        }
     }
 }
 
@@ -345,26 +540,30 @@ class AgentToolCallRepository {
 
     void saveRunFromResponse(Map<String, Object> response, String input) {
         String runId = string(response.get("run_id"), UUID.randomUUID().toString());
-        String userId = string(response.get("user_id"), "demo-user");
+        String userId = requiredString(response.get("user_id"), "user_id");
         String sessionId = string(response.get("session_id"), "frontend-demo");
         Instant now = Instant.now();
         int updated = jdbcTemplate.update("""
                         UPDATE agent_tool_call_run
-                        SET user_id = ?, session_id = ?, mode = ?, provider = ?, model = ?, input_summary = ?,
+                        SET session_id = ?, mode = ?, provider = ?, model = ?, input_summary = ?,
                             final_answer = ?, status = ?, update_time = ?
-                        WHERE run_id = ?
+                        WHERE run_id = ? AND user_id = ?
                         """,
-                userId, sessionId, string(response.get("mode"), "plan_execute"), string(response.get("provider"), ""),
+                sessionId, string(response.get("mode"), "plan_execute"), string(response.get("provider"), ""),
                 string(response.get("model"), ""), truncate(input), truncate(string(response.get("final_answer"), "")),
-                string(response.get("status"), "COMPLETED"), now, runId);
+                string(response.get("status"), "COMPLETED"), now, runId, userId);
         if (updated == 0) {
-            jdbcTemplate.update("""
-                            INSERT INTO agent_tool_call_run(run_id, user_id, session_id, mode, provider, model, input_summary, final_answer, status, create_time, update_time)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                    runId, userId, sessionId, string(response.get("mode"), "plan_execute"), string(response.get("provider"), ""),
-                    string(response.get("model"), ""), truncate(input), truncate(string(response.get("final_answer"), "")),
-                    string(response.get("status"), "COMPLETED"), now, now);
+            try {
+                jdbcTemplate.update("""
+                                INSERT INTO agent_tool_call_run(run_id, user_id, session_id, mode, provider, model, input_summary, final_answer, status, create_time, update_time)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                        runId, userId, sessionId, string(response.get("mode"), "plan_execute"), string(response.get("provider"), ""),
+                        string(response.get("model"), ""), truncate(input), truncate(string(response.get("final_answer"), "")),
+                        string(response.get("status"), "COMPLETED"), now, now);
+            } catch (DuplicateKeyException exception) {
+                throw new IllegalStateException("Agent run owner mismatch: " + runId, exception);
+            }
         }
         Object toolCalls = response.get("tool_calls");
         if (toolCalls instanceof List<?> calls) {
@@ -372,6 +571,26 @@ class AgentToolCallRepository {
                     .filter(Map.class::isInstance)
                     .map(this::castMap)
                     .forEach(step -> saveStep(runId, step));
+        }
+    }
+
+    boolean reserveRun(String runId, String userId, String sessionId, String mode, String input) {
+        Instant now = Instant.now();
+        try {
+            jdbcTemplate.update("""
+                            INSERT INTO agent_tool_call_run(run_id, user_id, session_id, mode, provider, model, input_summary, final_answer, status, create_time, update_time)
+                            VALUES (?, ?, ?, ?, '', '', ?, '', 'RUNNING', ?, ?)
+                            """,
+                    runId, userId, sessionId, mode, truncate(input), now, now);
+            return true;
+        } catch (DuplicateKeyException exception) {
+            int updated = jdbcTemplate.update("""
+                            UPDATE agent_tool_call_run
+                            SET session_id = ?, mode = ?, input_summary = ?, status = 'RUNNING', update_time = ?
+                            WHERE run_id = ? AND user_id = ?
+                            """,
+                    sessionId, mode, truncate(input), now, runId, userId);
+            return updated > 0;
         }
     }
 
@@ -402,6 +621,11 @@ class AgentToolCallRepository {
     List<AgentToolCallRun> listBySession(String sessionId) {
         return jdbcTemplate.query("SELECT * FROM agent_tool_call_run WHERE session_id = ? ORDER BY create_time DESC, id DESC",
                 (rs, rowNum) -> run(rs), sessionId);
+    }
+
+    List<AgentToolCallRun> listBySessionAndUser(String sessionId, String userId) {
+        return jdbcTemplate.query("SELECT * FROM agent_tool_call_run WHERE session_id = ? AND user_id = ? ORDER BY create_time DESC, id DESC",
+                (rs, rowNum) -> run(rs), sessionId, userId);
     }
 
     List<AgentToolCallRun> listByUser(String userId) {
@@ -486,6 +710,13 @@ class AgentToolCallRepository {
 
     private String string(Object value, String fallback) {
         return value == null || String.valueOf(value).isBlank() ? fallback : String.valueOf(value);
+    }
+
+    private String requiredString(Object value, String fieldName) {
+        if (value == null || String.valueOf(value).isBlank()) {
+            throw new IllegalArgumentException("Agent run " + fieldName + " is required");
+        }
+        return String.valueOf(value);
     }
 
     private long number(Object value) {

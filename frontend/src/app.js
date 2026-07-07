@@ -48,9 +48,10 @@ function formatBytes(bytes) {
 }
 
 async function requestJson(url, options = {}) {
+  const headers = authHeaders({"Content-Type": "application/json", ...(options.headers || {})});
   const response = await fetch(url, {
-    headers: {"Content-Type": "application/json", ...(options.headers || {})},
     ...options,
+    headers,
   });
   const text = await response.text();
   const payload = text ? JSON.parse(text) : null;
@@ -58,6 +59,11 @@ async function requestJson(url, options = {}) {
     throw new Error(payload?.message || `HTTP ${response.status}`);
   }
   return payload.data;
+}
+
+function authHeaders(headers = {}) {
+  const token = localStorage.getItem("accessToken");
+  return token ? {Authorization: `Bearer ${token}`, ...headers} : {...headers};
 }
 
 function formatTime(value = new Date()) {
@@ -199,7 +205,7 @@ async function streamChat(content) {
 
   const postStream = (lastId = null) => fetch("/api/chat/stream", {
     method: "POST",
-    headers: {"Content-Type": "application/json"},
+    headers: authHeaders({"Content-Type": "application/json"}),
     body: JSON.stringify({sessionId: "frontend-demo", content, model: "deepseek", streamId, lastEventId: lastId}),
     signal: controller.signal,
   });
@@ -297,8 +303,8 @@ async function runAgent(content) {
 
   const postStream = (lastId = null) => fetch("/api/agents/stream", {
     method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({input: content, mode: "plan_execute", context: {city: "上海"}, userId: "demo-user", sessionId: "frontend-demo", runId, lastEventId: lastId}),
+    headers: authHeaders({"Content-Type": "application/json"}),
+    body: JSON.stringify({input: content, mode: "plan_execute", context: {city: "上海"}, sessionId: "frontend-demo", runId, lastEventId: lastId}),
     signal: controller.signal,
   });
 

@@ -248,6 +248,7 @@ services:
       AGENT_SPRING_DATASOURCE_PASSWORD: agent_root
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
     ports:
       - "8085:8085"
     depends_on:

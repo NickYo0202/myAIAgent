@@ -1,6 +1,7 @@
 package com.example.agentplatform.controller.rag;
 
 import com.example.agentplatform.common.web.ApiResponse;
+import com.example.agentplatform.common.auth.CurrentUserContext;
 import com.example.agentplatform.domain.rag.ChunkHit;
 import com.example.agentplatform.domain.rag.CompressedContext;
 import com.example.agentplatform.domain.rag.DocumentDeleteResult;
@@ -55,7 +56,7 @@ public class RagController {
 
     @GetMapping("/documents")
     public ApiResponse<List<DocumentSummary>> documents() {
-        return ApiResponse.success(knowledgeBase().documents());
+        return ApiResponse.success(knowledgeBase().documents(currentUserId()));
     }
 
     @PostMapping("/documents")
@@ -66,7 +67,7 @@ public class RagController {
             throw new IllegalArgumentException("文档内容不能为空。");
         }
         DocumentSource source = new DocumentSource(UUID.randomUUID().toString(), name, "text/markdown", content, Instant.now());
-        return ApiResponse.success(knowledgeBase().ingest(source));
+        return ApiResponse.success(knowledgeBase().ingest(source, currentUserId()));
     }
 
     @PostMapping("/documents/upload")
@@ -74,17 +75,17 @@ public class RagController {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("上传文件不能为空。");
         }
-        return ApiResponse.success(knowledgeBase().ingest(documentParser.parse(file)));
+        return ApiResponse.success(knowledgeBase().ingest(documentParser.parse(file), currentUserId()));
     }
 
     @DeleteMapping("/documents/{documentId}")
     public ApiResponse<DocumentDeleteResult> deleteDocument(@PathVariable String documentId) {
-        return ApiResponse.success(knowledgeBase().delete(documentId));
+        return ApiResponse.success(knowledgeBase().delete(currentUserId(), documentId));
     }
 
     @PostMapping("/retrieve")
     public ApiResponse<List<ChunkHit>> retrieve(@RequestBody RetrieveRequest request) {
-        return ApiResponse.success(knowledgeBase().retrieve(request));
+        return ApiResponse.success(knowledgeBase().retrieve(currentUserId(), request));
     }
 
     @PostMapping("/rerank")
@@ -104,7 +105,7 @@ public class RagController {
             throw new IllegalArgumentException("问题不能为空。");
         }
         int topK = request.topK() > 0 ? request.topK() : 5;
-        List<ChunkHit> hits = knowledgeBase().retrieve(new RetrieveRequest(null, "default", null, question, question, topK * 4, topK * 4, topK));
+        List<ChunkHit> hits = knowledgeBase().retrieve(currentUserId(), new RetrieveRequest(null, "default", null, question, question, topK * 4, topK * 4, topK));
         List<KnowledgeChunk> sources = hits.stream().map(ChunkHit::toKnowledgeChunk).toList();
         String answer = new RagAnswerGenerator(runtime.answerMode(), promptServiceBaseUrl).generate(question, sources);
         return ApiResponse.success(new RagAnswerResponse(answer, hits.stream().map(RagSourceView::from).toList()));
@@ -112,46 +113,46 @@ public class RagController {
 
     @GetMapping("/chunks")
     public ApiResponse<List<KnowledgeChunk>> chunks() {
-        return ApiResponse.success(knowledgeBase().allChunks());
+        return ApiResponse.success(knowledgeBase().allChunks(currentUserId()));
     }
 
     @PostMapping("/evaluate")
     public ApiResponse<RagEvaluationResult> evaluate(@RequestBody RagEvaluationRequest request) {
-        return ApiResponse.success(knowledgeBase().evaluate(request));
+        return ApiResponse.success(knowledgeBase().evaluate(currentUserId(), request));
     }
 
     @PostMapping("/eval/datasets")
     public ApiResponse<RagEvalDataset> createDataset(@RequestBody RagEvalDatasetCreateRequest request) {
-        return ApiResponse.success(knowledgeBase().createDataset(request));
+        return ApiResponse.success(knowledgeBase().createDataset(currentUserId(), request));
     }
 
     @GetMapping("/eval/datasets")
     public ApiResponse<List<RagEvalDataset>> datasets() {
-        return ApiResponse.success(knowledgeBase().datasets());
+        return ApiResponse.success(knowledgeBase().datasets(currentUserId()));
     }
 
     @GetMapping("/eval/datasets/{datasetId}/questions")
     public ApiResponse<List<RagEvalQuestion>> datasetQuestions(@PathVariable String datasetId) {
-        return ApiResponse.success(knowledgeBase().datasetQuestions(datasetId));
+        return ApiResponse.success(knowledgeBase().datasetQuestions(currentUserId(), datasetId));
     }
 
     @PostMapping("/eval/datasets/{datasetId}/questions")
     public ApiResponse<RagEvalQuestion> addDatasetQuestion(@PathVariable String datasetId,
                                                            @RequestBody RagEvalQuestion question) {
-        return ApiResponse.success(knowledgeBase().addDatasetQuestion(datasetId, question));
+        return ApiResponse.success(knowledgeBase().addDatasetQuestion(currentUserId(), datasetId, question));
     }
 
     @PutMapping("/eval/datasets/{datasetId}/questions/{questionId}")
     public ApiResponse<RagEvalQuestion> updateDatasetQuestion(@PathVariable String datasetId,
                                                               @PathVariable String questionId,
                                                               @RequestBody RagEvalQuestion question) {
-        return ApiResponse.success(knowledgeBase().updateDatasetQuestion(datasetId, questionId, question));
+        return ApiResponse.success(knowledgeBase().updateDatasetQuestion(currentUserId(), datasetId, questionId, question));
     }
 
     @DeleteMapping("/eval/datasets/{datasetId}/questions/{questionId}")
     public ApiResponse<Void> deleteDatasetQuestion(@PathVariable String datasetId,
                                                    @PathVariable String questionId) {
-        knowledgeBase().deleteDatasetQuestion(datasetId, questionId);
+        knowledgeBase().deleteDatasetQuestion(currentUserId(), datasetId, questionId);
         return ApiResponse.success(null);
     }
 
@@ -168,39 +169,39 @@ public class RagController {
             throw new IllegalArgumentException("评测集没有有效问题。");
         }
         String datasetName = name == null || name.isBlank() ? file.getOriginalFilename() : name;
-        return ApiResponse.success(knowledgeBase().createDataset(new RagEvalDatasetCreateRequest(kbId, datasetName, description == null ? "" : description, questions)));
+        return ApiResponse.success(knowledgeBase().createDataset(currentUserId(), new RagEvalDatasetCreateRequest(kbId, datasetName, description == null ? "" : description, questions)));
     }
 
     @PostMapping("/eval/runs")
     public ApiResponse<RagEvalRun> createEvalRun(@RequestBody RagEvalRunRequest request) {
-        return ApiResponse.success(knowledgeBase().createEvaluationRun(request));
+        return ApiResponse.success(knowledgeBase().createEvaluationRun(currentUserId(), request));
     }
 
     @GetMapping("/eval/runs")
     public ApiResponse<List<RagEvalRun>> evalRuns() {
-        return ApiResponse.success(knowledgeBase().evaluationRuns());
+        return ApiResponse.success(knowledgeBase().evaluationRuns(currentUserId()));
     }
 
     @GetMapping("/eval/runs/compare")
     public ApiResponse<RagEvalRunComparison> compareEvalRuns(@RequestParam String leftRunId,
                                                              @RequestParam String rightRunId) {
-        return ApiResponse.success(knowledgeBase().compareEvaluationRuns(leftRunId, rightRunId));
+        return ApiResponse.success(knowledgeBase().compareEvaluationRuns(currentUserId(), leftRunId, rightRunId));
     }
 
     @GetMapping("/eval/trends")
     public ApiResponse<RagEvalTrend> evalTrends(@RequestParam(value = "datasetId", required = false) String datasetId,
                                                 @RequestParam(value = "limit", defaultValue = "20") int limit) {
-        return ApiResponse.success(knowledgeBase().evaluationTrends(datasetId, limit));
+        return ApiResponse.success(knowledgeBase().evaluationTrends(currentUserId(), datasetId, limit));
     }
 
     @GetMapping("/eval/runs/{runId}")
     public ApiResponse<RagEvalRun> evalRun(@PathVariable String runId) {
-        return ApiResponse.success(knowledgeBase().evaluationRun(runId).orElseThrow(() -> new IllegalArgumentException("评测运行不存在。")));
+        return ApiResponse.success(knowledgeBase().evaluationRun(currentUserId(), runId).orElseThrow(() -> new IllegalArgumentException("评测运行不存在。")));
     }
 
     @GetMapping("/eval/runs/{runId}/items")
     public ApiResponse<List<RagEvalRunItem>> evalRunItems(@PathVariable String runId) {
-        return ApiResponse.success(knowledgeBase().evaluationRunItems(runId));
+        return ApiResponse.success(knowledgeBase().evaluationRunItems(currentUserId(), runId));
     }
 
     @ExceptionHandler({IllegalArgumentException.class, IllegalStateException.class})
@@ -217,6 +218,10 @@ public class RagController {
         return runtime.knowledgeBase();
     }
 
+    private String currentUserId() {
+        return CurrentUserContext.requireCurrentUser().userId();
+    }
+
     public record RagAnswerResponse(String answer, List<RagSourceView> sources) {
     }
 
@@ -224,5 +229,35 @@ public class RagController {
         static RagSourceView from(ChunkHit hit) {
             return new RagSourceView(hit.chunkId(), hit.docId(), hit.kbId(), hit.source(), hit.chunkIndex(), hit.content(), hit.rerankScore(), hit.vectorScore(), hit.keywordScore());
         }
+    }
+}
+
+@RestController
+@RequestMapping("/api/admin/rag")
+class RagAdminController {
+    private final RagRuntime runtime;
+
+    RagAdminController(RagRuntime runtime) {
+        this.runtime = runtime;
+    }
+
+    @GetMapping("/documents")
+    public ApiResponse<List<DocumentSummary>> documents() {
+        return ApiResponse.success(runtime.knowledgeBase().documents());
+    }
+
+    @GetMapping("/eval/runs")
+    public ApiResponse<List<RagEvalRun>> evalRuns() {
+        return ApiResponse.success(runtime.knowledgeBase().evaluationRuns());
+    }
+
+    @ExceptionHandler({IllegalArgumentException.class, IllegalStateException.class})
+    public ApiResponse<Void> badRequest(RuntimeException exception) {
+        return ApiResponse.failure(exception.getMessage());
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ApiResponse<Void> error(Exception exception) {
+        return ApiResponse.failure(exception.getMessage());
     }
 }

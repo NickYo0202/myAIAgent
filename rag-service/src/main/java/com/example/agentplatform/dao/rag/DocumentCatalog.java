@@ -27,10 +27,16 @@ public class DocumentCatalog {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Path path;
     private final RagMysql mysql;
+    private final List<DocumentSummary> memoryDocuments;
 
     private DocumentCatalog(Path path, RagMysql mysql) {
+        this(path, mysql, null);
+    }
+
+    private DocumentCatalog(Path path, RagMysql mysql, List<DocumentSummary> memoryDocuments) {
         this.path = path;
         this.mysql = mysql;
+        this.memoryDocuments = memoryDocuments;
     }
 
     public static DocumentCatalog fromEnv(RagMapper ragMapper) {
@@ -38,7 +44,14 @@ public class DocumentCatalog {
         return new DocumentCatalog(Path.of(value.isBlank() ? "/data/rag/documents.json" : value), RagMysql.fromEnv(ragMapper));
     }
 
+    public static DocumentCatalog inMemory() {
+        return new DocumentCatalog(null, RagMysql.fromEnv(null), new ArrayList<>());
+    }
+
     public List<DocumentSummary> load() {
+        if (memoryDocuments != null) {
+            return List.copyOf(memoryDocuments);
+        }
         if (mysql.enabled()) {
             return mysql.loadDocuments();
         }
@@ -57,7 +70,8 @@ public class DocumentCatalog {
                 String contentType = stringValue(row.get("contentType"));
                 int chunkCount = intValue(row.get("chunkCount"));
                 Instant createTime = instantValue(row.get("createTime"));
-                result.add(new DocumentSummary(documentId, name, contentType.isBlank() ? "application/octet-stream" : contentType, chunkCount, createTime));
+                result.add(new DocumentSummary(documentId, name, contentType.isBlank() ? "application/octet-stream" : contentType, chunkCount, createTime,
+                        stringValue(row.get("ownerUserId")), stringValue(row.get("visibility"))));
             }
             return result;
         } catch (Exception ignored) {
@@ -66,6 +80,11 @@ public class DocumentCatalog {
     }
 
     public void save(List<DocumentSummary> documents) {
+        if (memoryDocuments != null) {
+            memoryDocuments.clear();
+            memoryDocuments.addAll(documents == null ? List.of() : documents);
+            return;
+        }
         if (mysql.enabled()) {
             mysql.replaceDocuments(documents);
             return;
@@ -79,6 +98,8 @@ public class DocumentCatalog {
                         row.put("name", summary.name());
                         row.put("contentType", summary.contentType());
                         row.put("chunkCount", summary.chunkCount());
+                        row.put("ownerUserId", summary.ownerUserId());
+                        row.put("visibility", summary.visibility());
                         row.put("createTime", summary.createTime().toString());
                         return row;
                     })

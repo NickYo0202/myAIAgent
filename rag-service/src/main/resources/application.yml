@@ -28,6 +28,10 @@ rag:
   prompt-service:
     base-url: ${PROMPT_SERVICE_BASE_URL:http://prompt-service:8089/api/prompts}
 
+auth:
+  jwt:
+    secret: ${AUTH_JWT_SECRET:}
+
 agent:
   redis:
     enabled: ${AGENT_REDIS_ENABLED:true}

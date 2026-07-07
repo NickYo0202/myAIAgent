@@ -55,7 +55,10 @@ CREATE TABLE rag_document (
   name VARCHAR(255) NOT NULL,
   content_type VARCHAR(128),
   chunk_count INT DEFAULT 0,
-  create_time DATETIME NOT NULL
+  owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user',
+  visibility VARCHAR(32) NOT NULL DEFAULT 'PRIVATE',
+  create_time DATETIME NOT NULL,
+  INDEX idx_rag_doc_owner(owner_user_id, create_time)
 );
 
 CREATE TABLE knowledge_chunk (
@@ -74,9 +77,12 @@ CREATE TABLE knowledge_chunk (
   token_count INT DEFAULT 0,
   source VARCHAR(512),
   tags JSON,
+  owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user',
+  visibility VARCHAR(32) NOT NULL DEFAULT 'PRIVATE',
   create_time DATETIME,
   INDEX idx_doc_id(doc_id),
-  INDEX idx_kb_id(kb_id)
+  INDEX idx_kb_id(kb_id),
+  INDEX idx_chunk_owner(owner_user_id, kb_id)
 );
 
 CREATE TABLE user_memory (
@@ -166,7 +172,9 @@ CREATE TABLE rag_eval_dataset (
   kb_id VARCHAR(64) NOT NULL,
   name VARCHAR(255),
   description TEXT,
-  create_time DATETIME
+  owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user',
+  create_time DATETIME,
+  INDEX idx_eval_dataset_owner(owner_user_id, create_time)
 );
 
 CREATE TABLE rag_eval_question (
@@ -190,10 +198,12 @@ CREATE TABLE rag_eval_run (
   status VARCHAR(32) NOT NULL,
   config JSON,
   metrics JSON,
+  owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user',
   create_time DATETIME,
   start_time DATETIME,
   end_time DATETIME,
-  INDEX idx_dataset_id(dataset_id)
+  INDEX idx_dataset_id(dataset_id),
+  INDEX idx_eval_run_owner(owner_user_id, create_time)
 );
 
 -- rag_eval_run.metrics JSON includes:

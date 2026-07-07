@@ -18,6 +18,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerSentEvent;
 
@@ -103,7 +104,7 @@ public class ChatController {
             List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70, currentUser.userId());
             String memoryContext = longTermMemoryService.buildPromptContext(memories, currentUser.userId());
             // 对话回答优先走知识库；知识库没有依据时才使用长期记忆或拒答，避免模型自由发挥。
-            KnowledgeAnswerResult answerResult = knowledgeAnswerRouter.answerDetailed(request.content(), rewrittenQuery, session.summary(), recent, memoryContext);
+            KnowledgeAnswerResult answerResult = knowledgeAnswerRouter.answerDetailed(request.content(), rewrittenQuery, session.summary(), recent, memoryContext, authorization(exchange));
             queryRewriteMetrics.recordRetrieval(rewriteResult, answerResult.ragHit());
             String answer = answerResult.answer();
             ChatMessage assistantMessage = new ChatMessage(UUID.randomUUID().toString(), "assistant", answer, estimateTokens(answer), false, Map.of("rewrittenQuery", rewrittenQuery), Instant.now());
@@ -161,7 +162,7 @@ public class ChatController {
             String rewrittenQuery = rewriteResult.rewrittenQuery();
             List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70, currentUser.userId());
             String memoryContext = longTermMemoryService.buildPromptContext(memories, currentUser.userId());
-            List<Map<String, Object>> chunks = retrieveKnowledge(request.sessionId(), request.content(), rewrittenQuery);
+            List<Map<String, Object>> chunks = retrieveKnowledge(request.sessionId(), request.content(), rewrittenQuery, authorization(exchange));
             queryRewriteMetrics.recordRetrieval(rewriteResult, !chunks.isEmpty());
             redisCache.markGenerating(session.id());
 
@@ -305,7 +306,7 @@ public class ChatController {
         return events.isEmpty() ? 1 : events.get(events.size() - 1).id() + 1;
     }
 
-    private List<Map<String, Object>> retrieveKnowledge(String sessionId, String originalQuery, String rewrittenQuery) {
+    private List<Map<String, Object>> retrieveKnowledge(String sessionId, String originalQuery, String rewrittenQuery, String authorizationHeader) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("kbId", "default");
         body.put("sessionId", sessionId);
@@ -315,11 +316,14 @@ public class ChatController {
         body.put("keywordTopN", 20);
         body.put("finalTopK", 5);
         try {
-            HttpRequest request = HttpRequest.newBuilder()
+            HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
                     .uri(URI.create(normalizeBaseUrl(ragBaseUrl) + "/retrieve"))
                     .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
-                    .build();
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)));
+            if (authorizationHeader != null && !authorizationHeader.isBlank()) {
+                requestBuilder.header("Authorization", authorizationHeader);
+            }
+            HttpRequest request = requestBuilder.build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 return List.of();
@@ -373,6 +377,10 @@ public class ChatController {
 
     private String normalizeBaseUrl(String baseUrl) {
         return baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+    }
+
+    private String authorization(ServerWebExchange exchange) {
+        return exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
     }
 
     private String buildPrompt(ChatSession session, String current) {

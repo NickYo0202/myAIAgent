@@ -191,8 +191,47 @@ class RagCoreTest {
         assertTrue(cache.getRetrieve("default", "Redis 怎么设计", 20, 20, 5).isEmpty());
     }
 
+    @Test
+    void knowledgeBaseIsolatesDocumentsRetrieveAndDeleteByOwner() {
+        KnowledgeBase knowledgeBase = isolatedKnowledgeBase();
+        DocumentIngestResult userADoc = knowledgeBase.ingest(new DocumentSource("doc-a", "a.md", "text/plain",
+                "AlphaOnly 用户 A 的私有知识。", Instant.now()), "user-a");
+        DocumentIngestResult userBDoc = knowledgeBase.ingest(new DocumentSource("doc-b", "b.md", "text/plain",
+                "BetaOnly 用户 B 的私有知识。", Instant.now()), "user-b");
+
+        assertEquals(List.of(userADoc.documentId()), knowledgeBase.documents("user-a").stream().map(DocumentSummary::documentId).toList());
+        assertEquals(List.of(userBDoc.documentId()), knowledgeBase.documents("user-b").stream().map(DocumentSummary::documentId).toList());
+        assertTrue(knowledgeBase.allChunks("user-a").stream().allMatch(chunk -> chunk.ownerUserId().equals("user-a")));
+
+        List<ChunkHit> forgedUserIdHits = knowledgeBase.retrieve("user-a",
+                new RetrieveRequest("user-b", "default", null, "BetaOnly", "BetaOnly", 20, 20, 5));
+        assertTrue(forgedUserIdHits.stream().noneMatch(hit -> hit.docId().equals(userBDoc.documentId())));
+
+        assertThrows(IllegalArgumentException.class, () -> knowledgeBase.delete("user-a", userBDoc.documentId()));
+        knowledgeBase.delete("user-b", userBDoc.documentId());
+        assertTrue(knowledgeBase.documents("user-b").isEmpty());
+        assertEquals(List.of(userADoc.documentId()), knowledgeBase.documents("user-a").stream().map(DocumentSummary::documentId).toList());
+    }
+
     private KnowledgeChunk chunk(String id, String section, String content) {
         return new KnowledgeChunk(id, "doc-1", "default", "resume.md", "resume.md", section, 0, 1, content, List.of(), 10, Map.of(), id, "", 0);
+    }
+
+    private KnowledgeBase isolatedKnowledgeBase() {
+        return new KnowledgeBase(
+                new Chunker(),
+                new LocalEmbeddingModel(),
+                new InMemoryVectorStore(new SimpleReranker()),
+                DocumentCatalog.inMemory(),
+                ChunkCatalog.inMemory(),
+                EvalCatalog.fromEnv(null),
+                120,
+                0,
+                0.7,
+                0.3,
+                0.0,
+                new InMemoryRagRedisCache()
+        );
     }
 
     private ChunkHit hit(String id, double vectorScore, double keywordScore, double rerankScore) {

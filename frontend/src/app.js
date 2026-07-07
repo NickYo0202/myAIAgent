@@ -657,7 +657,7 @@ document.querySelector("#knowledge-form").addEventListener("submit", async (even
   try {
     const body = new FormData();
     body.append("file", file);
-    const response = await fetch("/api/rag/documents/upload", {method: "POST", body});
+    const response = await fetch("/api/rag/documents/upload", {method: "POST", headers: authHeaders(), body});
     const payload = await response.json();
     if (!response.ok || payload?.code !== 0) {
       throw new Error(payload?.message || `HTTP ${response.status}`);
@@ -1008,7 +1008,7 @@ document.querySelector("#eval-upload-form").addEventListener("submit", async (ev
     const body = new FormData();
     body.append("file", file);
     body.append("name", document.querySelector("#eval-name").value.trim() || file.name);
-    const response = await fetch("/api/rag/eval/datasets/upload", {method: "POST", body});
+    const response = await fetch("/api/rag/eval/datasets/upload", {method: "POST", headers: authHeaders(), body});
     const payload = await response.json();
     if (!response.ok || payload?.code !== 0) throw new Error(payload?.message || `HTTP ${response.status}`);
     selectedEvalDatasetId = payload.data.datasetId;

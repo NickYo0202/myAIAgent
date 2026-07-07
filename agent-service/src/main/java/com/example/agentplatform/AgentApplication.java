@@ -164,7 +164,7 @@ class AgentController {
     @PostMapping("/execute")
     Mono<ApiResponse<Map<String, Object>>> execute(@RequestBody AgentRunRequest request, ServerWebExchange exchange) {
         CurrentUser currentUser = currentUser(exchange);
-        AgentRunRequest normalized = normalize(request, currentUser);
+        AgentRunRequest normalized = normalize(request, currentUser, authorization(exchange));
         reserveRun(normalized);
         return webClient.post()
                 .uri("/agent/execute")
@@ -182,7 +182,7 @@ class AgentController {
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     Flux<ServerSentEvent<Map<String, Object>>> stream(@RequestBody AgentRunRequest request, ServerWebExchange exchange) {
         CurrentUser currentUser = currentUser(exchange);
-        AgentRunRequest normalized = normalize(request, currentUser);
+        AgentRunRequest normalized = normalize(request, currentUser, authorization(exchange));
         if (normalized.lastEventId() != null && normalized.lastEventId() > 0) {
             assertRunOwner(normalized.runId(), currentUser);
             return Flux.fromIterable(replay(normalized.runId(), normalized.lastEventId()))
@@ -260,7 +260,7 @@ class AgentController {
                 .map(ApiResponse::success);
     }
 
-    private AgentRunRequest normalize(AgentRunRequest request, CurrentUser currentUser) {
+    private AgentRunRequest normalize(AgentRunRequest request, CurrentUser currentUser, String authorizationHeader) {
         String runId = request.runId() == null || request.runId().isBlank() ? UUID.randomUUID().toString() : request.runId();
         String userId = currentUser.userId();
         String sessionId = request.sessionId() == null || request.sessionId().isBlank() ? DEFAULT_SESSION : request.sessionId();
@@ -268,7 +268,14 @@ class AgentController {
         Map<String, Object> context = request.context() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(request.context());
         context.put("userId", userId);
         context.put("sessionId", sessionId);
+        if (authorizationHeader != null && !authorizationHeader.isBlank()) {
+            context.put("authToken", authorizationHeader);
+        }
         return new AgentRunRequest(request.input(), mode, context, userId, sessionId, runId, request.lastEventId());
+    }
+
+    private String authorization(ServerWebExchange exchange) {
+        return exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
     }
 
     private Map<String, Object> sanitizeResponse(Map<String, Object> response, AgentRunRequest request) {

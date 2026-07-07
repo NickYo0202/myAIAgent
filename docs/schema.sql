@@ -25,7 +25,7 @@ CREATE TABLE user_session (
 
 CREATE TABLE chat_session (
   id VARCHAR(64) PRIMARY KEY,
-  user_id BIGINT,
+  user_id VARCHAR(128),
   title VARCHAR(255),
   create_time DATETIME NOT NULL
 );

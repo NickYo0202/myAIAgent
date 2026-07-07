@@ -15,5 +15,5 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
 
-public record RetrieveRequest(Long userId, String kbId, String sessionId, String originalQuery, String rewrittenQuery, Integer vectorTopN, Integer keywordTopN, Integer finalTopK) {
+public record RetrieveRequest(String userId, String kbId, String sessionId, String originalQuery, String rewrittenQuery, Integer vectorTopN, Integer keywordTopN, Integer finalTopK) {
 }

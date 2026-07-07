@@ -38,6 +38,7 @@ class AuthService {
 
     @Transactional
     UserResponse register(RegisterRequest request) {
+        requireRequest(request);
         String username = normalizeRequired(request.username(), "username");
         String displayName = normalizeRequired(request.displayName(), "displayName");
         String password = normalizeRequired(request.password(), "password");
@@ -61,6 +62,7 @@ class AuthService {
 
     @Transactional
     AuthTokens login(LoginRequest request) {
+        requireRequest(request);
         String username = normalizeRequired(request.username(), "username");
         String password = normalizeRequired(request.password(), "password");
         UserAccount userAccount = userAccountRepository.findByUsername(username)
@@ -76,10 +78,8 @@ class AuthService {
 
     @Transactional
     void logout(String refreshToken) {
-        if (refreshToken == null || refreshToken.isBlank()) {
-            return;
-        }
-        userSessionRepository.revokeByRefreshTokenHash(hashRefreshToken(refreshToken), Instant.now());
+        String rawRefreshToken = normalizeRequired(refreshToken, "refreshToken");
+        userSessionRepository.revokeByRefreshTokenHash(hashRefreshToken(rawRefreshToken), Instant.now());
     }
 
     @Transactional
@@ -94,7 +94,8 @@ class AuthService {
         if (!userAccount.active()) {
             throw new ApiException(HttpStatus.FORBIDDEN, "user is disabled");
         }
-        return buildTokens(userAccount, new ExistingRefreshSession(rawRefreshToken));
+        userSessionRepository.revokeById(userSession.id(), now);
+        return buildTokens(userAccount, newRefreshSession());
     }
 
     UserResponse currentUser(String authorizationHeader) {
@@ -104,6 +105,7 @@ class AuthService {
 
     @Transactional
     UserResponse updateDisplayName(String authorizationHeader, UpdateProfileRequest request) {
+        requireRequest(request);
         UserAccount userAccount = resolveUser(authorizationHeader);
         String displayName = normalizeRequired(request.displayName(), "displayName");
         Instant now = Instant.now();
@@ -115,6 +117,7 @@ class AuthService {
 
     @Transactional
     void changePassword(String authorizationHeader, ChangePasswordRequest request) {
+        requireRequest(request);
         UserAccount userAccount = resolveUser(authorizationHeader);
         String oldPassword = normalizeRequired(request.oldPassword(), "oldPassword");
         String newPassword = normalizeRequired(request.newPassword(), "newPassword");
@@ -126,20 +129,18 @@ class AuthService {
         userSessionRepository.revokeAllByUserId(userAccount.userId(), now);
     }
 
-    private AuthTokens buildTokens(UserAccount userAccount, RefreshSession refreshSession) {
+    private AuthTokens buildTokens(UserAccount userAccount, NewRefreshSession refreshSession) {
         Instant now = Instant.now();
         Instant expiresAt = now.plus(authProperties.getAccessTokenTtl());
         String accessToken = accessTokenService.createAccessToken(userAccount, now);
         String refreshToken = refreshSession.rawRefreshToken();
-        if (refreshSession instanceof NewRefreshSession) {
-            userSessionRepository.insert(
-                    UUID.randomUUID().toString(),
-                    userAccount.userId(),
-                    hashRefreshToken(refreshToken),
-                    now.plus(authProperties.getRefreshTokenTtl()),
-                    now
-            );
-        }
+        userSessionRepository.insert(
+                UUID.randomUUID().toString(),
+                userAccount.userId(),
+                hashRefreshToken(refreshToken),
+                now.plus(authProperties.getRefreshTokenTtl()),
+                now
+        );
         return new AuthTokens(
                 accessToken,
                 refreshToken,
@@ -148,7 +149,7 @@ class AuthService {
         );
     }
 
-    private RefreshSession newRefreshSession() {
+    private NewRefreshSession newRefreshSession() {
         byte[] bytes = new byte[32];
         secureRandom.nextBytes(bytes);
         String refreshToken = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
@@ -158,8 +159,12 @@ class AuthService {
     private UserAccount resolveUser(String authorizationHeader) {
         String token = extractBearerToken(authorizationHeader);
         String userId = accessTokenService.parseAccessToken(token).userId();
-        return userAccountRepository.findByUserId(userId)
+        UserAccount userAccount = userAccountRepository.findByUserId(userId)
                 .orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "invalid access token"));
+        if (!userAccount.active()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "user is disabled");
+        }
+        return userAccount;
     }
 
     private String extractBearerToken(String authorizationHeader) {
@@ -192,13 +197,12 @@ class AuthService {
         return value.trim();
     }
 
-    private sealed interface RefreshSession permits ExistingRefreshSession, NewRefreshSession {
-        String rawRefreshToken();
+    private void requireRequest(Object request) {
+        if (request == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "invalid request");
+        }
     }
 
-    private record NewRefreshSession(String rawRefreshToken) implements RefreshSession {
-    }
-
-    private record ExistingRefreshSession(String rawRefreshToken) implements RefreshSession {
+    private record NewRefreshSession(String rawRefreshToken) {
     }
 }

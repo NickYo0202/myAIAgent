@@ -48,6 +48,10 @@ class AccessTokenService {
         if (segments.length != 3) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid access token");
         }
+        JsonNode header = decodeJsonSegment(segments[0]);
+        if (!"HS256".equals(header.path("alg").asText()) || !"JWT".equals(header.path("typ").asText())) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid access token");
+        }
         String signedData = segments[0] + "." + segments[1];
         byte[] actualSignature = hmacSha256Bytes(signedData);
         byte[] providedSignature;
@@ -59,12 +63,7 @@ class AccessTokenService {
         if (!MessageDigest.isEqual(actualSignature, providedSignature)) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid access token");
         }
-        JsonNode payload;
-        try {
-            payload = objectMapper.readTree(Base64.getUrlDecoder().decode(segments[1]));
-        } catch (Exception exception) {
-            throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid access token");
-        }
+        JsonNode payload = decodeJsonSegment(segments[1]);
         if (!"access".equals(payload.path("type").asText())) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid access token");
         }
@@ -89,6 +88,14 @@ class AccessTokenService {
             return signedData + "." + Base64.getUrlEncoder().withoutPadding().encodeToString(hmacSha256Bytes(signedData));
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("failed to serialize access token", exception);
+        }
+    }
+
+    private JsonNode decodeJsonSegment(String segment) {
+        try {
+            return objectMapper.readTree(Base64.getUrlDecoder().decode(segment));
+        } catch (Exception exception) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid access token");
         }
     }
 

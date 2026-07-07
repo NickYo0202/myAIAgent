@@ -12,8 +12,14 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -27,12 +33,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.datasource.username=sa",
         "spring.datasource.password=",
         "spring.datasource.driver-class-name=org.h2.Driver",
-        "auth.jwt.secret=test-secret-1234567890",
+        "auth.jwt.secret=test-secret-1234567890-test-secret-1234567890",
         "auth.jwt.access-token-ttl=PT15M",
         "auth.jwt.refresh-token-ttl=P7D"
 })
 @AutoConfigureMockMvc
 class AuthServiceIntegrationTest {
+    private static final String JWT_SECRET = "test-secret-1234567890-test-secret-1234567890";
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -152,6 +160,62 @@ class AuthServiceIntegrationTest {
     }
 
     @Test
+    void tamperedAccessTokenReturnsUnauthorized() throws Exception {
+        register("alice", "Password123!", "Alice");
+        String accessToken = loginAndReadTokens("alice", "Password123!").accessToken();
+        String tampered = accessToken.substring(0, accessToken.length() - 1)
+                + (accessToken.endsWith("a") ? "b" : "a");
+
+        mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer " + tampered))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(-1))
+                .andExpect(jsonPath("$.message").value("invalid access token"));
+    }
+
+    @Test
+    void expiredAccessTokenReturnsUnauthorized() throws Exception {
+        register("alice", "Password123!", "Alice");
+        String userId = readUserId("alice");
+        Instant now = Instant.now();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("sub", userId);
+        payload.put("username", "alice");
+        payload.put("role", "USER");
+        payload.put("jti", "expired-token");
+        payload.put("type", "access");
+        payload.put("iat", now.minusSeconds(120).getEpochSecond());
+        payload.put("exp", now.minusSeconds(60).getEpochSecond());
+
+        mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer " + signedJwt(Map.of("alg", "HS256", "typ", "JWT"), payload)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(-1))
+                .andExpect(jsonPath("$.message").value("access token expired"));
+    }
+
+    @Test
+    void nonHs256JwtHeaderReturnsUnauthorized() throws Exception {
+        register("alice", "Password123!", "Alice");
+        String userId = readUserId("alice");
+        Instant now = Instant.now();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("sub", userId);
+        payload.put("username", "alice");
+        payload.put("role", "USER");
+        payload.put("jti", "bad-header-token");
+        payload.put("type", "access");
+        payload.put("iat", now.getEpochSecond());
+        payload.put("exp", now.plusSeconds(300).getEpochSecond());
+
+        mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer " + signedJwt(Map.of("alg", "none", "typ", "JWT"), payload)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(-1))
+                .andExpect(jsonPath("$.message").value("invalid access token"));
+    }
+
+    @Test
     void meWithValidTokenReturnsUser() throws Exception {
         register("alice", "Password123!", "Alice");
         String accessToken = loginAndReadTokens("alice", "Password123!").accessToken();
@@ -162,6 +226,19 @@ class AuthServiceIntegrationTest {
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.username").value("alice"))
                 .andExpect(jsonPath("$.data.displayName").value("Alice"));
+    }
+
+    @Test
+    void disabledUserCannotUseExistingAccessToken() throws Exception {
+        register("alice", "Password123!", "Alice");
+        String accessToken = loginAndReadTokens("alice", "Password123!").accessToken();
+        jdbcTemplate.update("UPDATE user_account SET status = 'DISABLED' WHERE username = ?", "alice");
+
+        mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(-1))
+                .andExpect(jsonPath("$.message").value("user is disabled"));
     }
 
     @Test
@@ -179,6 +256,52 @@ class AuthServiceIntegrationTest {
                 .andExpect(jsonPath("$.data.accessToken").isString())
                 .andExpect(jsonPath("$.data.refreshToken").isString())
                 .andExpect(jsonPath("$.data.user.username").value("alice"));
+    }
+
+    @Test
+    void refreshRotatesRefreshToken() throws Exception {
+        register("alice", "Password123!", "Alice");
+        Tokens tokens = loginAndReadTokens("alice", "Password123!");
+
+        Tokens refreshed = refreshAndReadTokens(tokens.refreshToken());
+        assertThat(refreshed.refreshToken()).isNotEqualTo(tokens.refreshToken());
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"%s"}
+                                """.formatted(tokens.refreshToken())))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(-1))
+                .andExpect(jsonPath("$.message").value("refresh token is invalid or expired"));
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"%s"}
+                                """.formatted(refreshed.refreshToken())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0));
+    }
+
+    @Test
+    void expiredRefreshTokenRejected() throws Exception {
+        register("alice", "Password123!", "Alice");
+        Tokens tokens = loginAndReadTokens("alice", "Password123!");
+        jdbcTemplate.update(
+                "UPDATE user_session SET expires_at = ? WHERE user_id = ?",
+                Timestamp.from(Instant.now().minusSeconds(60)),
+                readUserId("alice")
+        );
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"%s"}
+                                """.formatted(tokens.refreshToken())))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(-1))
+                .andExpect(jsonPath("$.message").value("refresh token is invalid or expired"));
     }
 
     @Test
@@ -202,6 +325,18 @@ class AuthServiceIntegrationTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value(-1))
                 .andExpect(jsonPath("$.message").value("refresh token is invalid or expired"));
+    }
+
+    @Test
+    void logoutRequiresRefreshToken() throws Exception {
+        mockMvc.perform(post("/api/auth/logout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(-1))
+                .andExpect(jsonPath("$.message").value("refreshToken is required"));
     }
 
     @Test
@@ -260,6 +395,16 @@ class AuthServiceIntegrationTest {
                 .andExpect(jsonPath("$.message").value("refresh token is invalid or expired"));
     }
 
+    @Test
+    void malformedJsonReturnsApiResponse() throws Exception {
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(-1))
+                .andExpect(jsonPath("$.message").value("invalid request"));
+    }
+
     private void register(String username, String password, String displayName) throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -283,10 +428,41 @@ class AuthServiceIntegrationTest {
         return new Tokens(data.path("accessToken").asText(), data.path("refreshToken").asText());
     }
 
+    private Tokens refreshAndReadTokens(String refreshToken) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"%s"}
+                                """.formatted(refreshToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        JsonNode root = objectMapper.readTree(result.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        JsonNode data = root.path("data");
+        return new Tokens(data.path("accessToken").asText(), data.path("refreshToken").asText());
+    }
+
     private JsonNode decodeJwtPayload(String jwt) throws Exception {
         String[] segments = jwt.split("\\.");
         assertThat(segments).hasSize(3);
         return objectMapper.readTree(Base64.getUrlDecoder().decode(segments[1]));
+    }
+
+    private String readUserId(String username) {
+        return jdbcTemplate.queryForObject("SELECT user_id FROM user_account WHERE username = ?", String.class, username);
+    }
+
+    private String signedJwt(Map<String, Object> header, Map<String, Object> payload) throws Exception {
+        String headerEncoded = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(objectMapper.writeValueAsBytes(header));
+        String payloadEncoded = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(objectMapper.writeValueAsBytes(payload));
+        String signedData = headerEncoded + "." + payloadEncoded;
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(JWT_SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        String signature = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(mac.doFinal(signedData.getBytes(StandardCharsets.UTF_8)));
+        return signedData + "." + signature;
     }
 
     private record Tokens(String accessToken, String refreshToken) {

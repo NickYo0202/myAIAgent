@@ -68,6 +68,18 @@ class UserSessionRepository {
         );
     }
 
+    void revokeById(long id, Instant now) {
+        jdbcTemplate.update("""
+                        UPDATE user_session
+                        SET status = 'REVOKED', update_time = ?, revoked_at = ?
+                        WHERE id = ? AND status = 'ACTIVE'
+                        """,
+                Timestamp.from(now),
+                Timestamp.from(now),
+                id
+        );
+    }
+
     void revokeAllByUserId(String userId, Instant now) {
         jdbcTemplate.update("""
                         UPDATE user_session

@@ -29,13 +29,13 @@ class AuthController {
 
     @PostMapping("/logout")
     ApiResponse<Void> logout(@RequestBody RefreshTokenRequest request) {
-        authService.logout(request.refreshToken());
+        authService.logout(request == null ? null : request.refreshToken());
         return ApiResponse.success(null);
     }
 
     @PostMapping("/refresh")
     ApiResponse<AuthTokens> refresh(@RequestBody RefreshTokenRequest request) {
-        return ApiResponse.success(authService.refresh(request.refreshToken()));
+        return ApiResponse.success(authService.refresh(request == null ? null : request.refreshToken()));
     }
 
     @GetMapping("/me")

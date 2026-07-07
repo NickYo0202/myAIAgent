@@ -8,6 +8,6 @@ spring:
     driver-class-name: ${SPRING_DATASOURCE_DRIVER_CLASS_NAME:com.mysql.cj.jdbc.Driver}
 auth:
   jwt:
-    secret: ${AUTH_JWT_SECRET:dev-only-secret-change-me}
+    secret: ${AUTH_JWT_SECRET:}
     access-token-ttl: ${AUTH_JWT_ACCESS_TOKEN_TTL:PT2H}
     refresh-token-ttl: ${AUTH_JWT_REFRESH_TOKEN_TTL:P30D}

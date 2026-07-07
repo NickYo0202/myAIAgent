@@ -7,6 +7,21 @@ const titles = {
   image: "文生图任务",
 };
 
+const STORAGE_KEYS = {
+  accessToken: "accessToken",
+  refreshToken: "refreshToken",
+  currentUser: "currentUser",
+  frontendSessionId: "frontendSessionId",
+};
+
+const AUTH_FREE_PATHS = new Set([
+  "/api/auth/login",
+  "/api/auth/register",
+  "/api/auth/refresh",
+]);
+
+const workspace = document.querySelector(".workspace");
+const navButtons = [...document.querySelectorAll(".nav")];
 const messages = document.querySelector("#messages");
 const imageMessages = document.querySelector("#image-messages");
 const form = document.querySelector("#composer");
@@ -15,7 +30,217 @@ const mode = document.querySelector("#mode");
 const title = document.querySelector("#view-title");
 const status = document.querySelector("#service-status");
 const stopStreamButton = document.querySelector("#stop-stream");
+const authPanel = document.querySelector("#auth-panel");
+const authBanner = document.querySelector("#auth-banner");
+const authUserName = document.querySelector("#auth-user-name");
+const authUserMeta = document.querySelector("#auth-user-meta");
+const authFeedback = document.querySelector("#auth-feedback");
+const authDescription = document.querySelector("#auth-description");
+const logoutButton = document.querySelector("#logout-button");
+const showLoginButton = document.querySelector("#show-login");
+const showRegisterButton = document.querySelector("#show-register");
+const loginForm = document.querySelector("#login-form");
+const registerForm = document.querySelector("#register-form");
+const loginUsername = document.querySelector("#login-username");
+const loginPassword = document.querySelector("#login-password");
+const registerUsername = document.querySelector("#register-username");
+const registerDisplayName = document.querySelector("#register-display-name");
+const registerPassword = document.querySelector("#register-password");
 let activeStream = null;
+let currentView = "chat";
+let authMode = "login";
+let refreshPromise = null;
+
+function isAuthenticated() {
+  return Boolean(localStorage.getItem(STORAGE_KEYS.accessToken));
+}
+
+function getCurrentUser() {
+  const raw = localStorage.getItem(STORAGE_KEYS.currentUser);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    localStorage.removeItem(STORAGE_KEYS.currentUser);
+    return null;
+  }
+}
+
+function setCurrentUser(user) {
+  if (user) {
+    localStorage.setItem(STORAGE_KEYS.currentUser, JSON.stringify(user));
+  } else {
+    localStorage.removeItem(STORAGE_KEYS.currentUser);
+  }
+}
+
+function persistAuthSession(tokens) {
+  if (!tokens?.accessToken || !tokens?.refreshToken) {
+    throw new Error("登录响应缺少 token。");
+  }
+  localStorage.setItem(STORAGE_KEYS.accessToken, tokens.accessToken);
+  localStorage.setItem(STORAGE_KEYS.refreshToken, tokens.refreshToken);
+  setCurrentUser(tokens.user || getCurrentUser());
+}
+
+function clearAuthState() {
+  localStorage.removeItem(STORAGE_KEYS.accessToken);
+  localStorage.removeItem(STORAGE_KEYS.refreshToken);
+  localStorage.removeItem(STORAGE_KEYS.currentUser);
+}
+
+function getFrontendSessionId() {
+  const cached = localStorage.getItem(STORAGE_KEYS.frontendSessionId);
+  if (cached) return cached;
+  const sessionId = createStreamId();
+  localStorage.setItem(STORAGE_KEYS.frontendSessionId, sessionId);
+  return sessionId;
+}
+
+function setAuthFeedback(message, tone = "idle") {
+  authFeedback.textContent = message;
+  authFeedback.dataset.tone = tone;
+}
+
+function setAuthMode(nextMode) {
+  authMode = nextMode;
+  const loginActive = nextMode === "login";
+  showLoginButton.classList.toggle("active", loginActive);
+  showRegisterButton.classList.toggle("active", !loginActive);
+  loginForm.hidden = !loginActive;
+  registerForm.hidden = loginActive;
+  authDescription.textContent = loginActive
+    ? "使用账号进入控制台。"
+    : "创建账号后继续登录。";
+  setAuthFeedback(loginActive ? "请输入账号信息。" : "填写新账号信息。", "idle");
+}
+
+function renderAuthState() {
+  const user = getCurrentUser();
+  const loggedIn = isAuthenticated() && Boolean(user);
+  workspace.dataset.auth = loggedIn ? "ready" : "locked";
+  authPanel.hidden = loggedIn;
+  logoutButton.hidden = !loggedIn;
+  navButtons.forEach((button) => {
+    button.disabled = !loggedIn;
+    button.classList.toggle("disabled", !loggedIn);
+  });
+  if (loggedIn) {
+    const displayName = user.displayName || user.username || "已登录用户";
+    authUserName.textContent = displayName;
+    authUserMeta.textContent = `${user.username || ""}${user.role ? ` · ${user.role}` : ""}`;
+    authBanner.textContent = `${displayName}${user.status ? ` · ${user.status}` : ""}`;
+    title.textContent = titles[currentView];
+  } else {
+    authUserName.textContent = "未登录";
+    authUserMeta.textContent = "请先登录";
+    authBanner.textContent = "未登录";
+    title.textContent = "登录以继续";
+    document.querySelectorAll(".panel").forEach((panel) => panel.classList.remove("active"));
+  }
+}
+
+function normalizeUrlPath(url) {
+  return new URL(url, window.location.origin).pathname;
+}
+
+function isAuthFreeRequest(url) {
+  return AUTH_FREE_PATHS.has(normalizeUrlPath(url));
+}
+
+function authHeaders(headers = {}) {
+  const result = new Headers(headers);
+  const token = localStorage.getItem(STORAGE_KEYS.accessToken);
+  if (token && !result.has("Authorization")) {
+    result.set("Authorization", `Bearer ${token}`);
+  }
+  return result;
+}
+
+async function parseApiPayload(response) {
+  const text = await response.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new Error("接口返回了无效 JSON。");
+  }
+}
+
+async function refreshAccessToken() {
+  if (refreshPromise) return refreshPromise;
+  const refreshToken = localStorage.getItem(STORAGE_KEYS.refreshToken);
+  if (!refreshToken) {
+    return false;
+  }
+  refreshPromise = (async () => {
+    const response = await fetch("/api/auth/refresh", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({refreshToken}),
+    });
+    const payload = await parseApiPayload(response);
+    if (!response.ok || payload?.code !== 0) {
+      throw new Error(payload?.message || `HTTP ${response.status}`);
+    }
+    persistAuthSession(payload.data);
+    return true;
+  })();
+  try {
+    return await refreshPromise;
+  } finally {
+    refreshPromise = null;
+  }
+}
+
+async function handleAuthExpired(message = "登录已过期，请重新登录。") {
+  clearAuthState();
+  if (activeStream) {
+    activeStream.controller.abort();
+    activeStream = null;
+    stopStreamButton.hidden = true;
+  }
+  setAuthMode("login");
+  renderAuthState();
+  setAuthFeedback(message, "error");
+  setStatus("未登录", "idle");
+}
+
+async function fetchWithAuth(url, options = {}, requestOptions = {}) {
+  const {retryOnUnauthorized = true, attachAuth = true} = requestOptions;
+  const headers = new Headers(options.headers || {});
+  const isFormData = options.body instanceof FormData;
+  if (!isFormData && options.body != null && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const response = await fetch(url, {
+    ...options,
+    headers: attachAuth ? authHeaders(headers) : headers,
+  });
+  if (response.status !== 401 || !retryOnUnauthorized || isAuthFreeRequest(url)) {
+    return response;
+  }
+  try {
+    const refreshed = await refreshAccessToken();
+    if (!refreshed) {
+      await handleAuthExpired();
+      throw new Error("登录已过期，请重新登录。");
+    }
+  } catch (error) {
+    await handleAuthExpired(error.message || "登录已过期，请重新登录。");
+    throw error;
+  }
+  return fetchWithAuth(url, options, {...requestOptions, retryOnUnauthorized: false});
+}
+
+async function requestJson(url, options = {}, requestOptions = {}) {
+  const response = await fetchWithAuth(url, options, requestOptions);
+  const payload = await parseApiPayload(response);
+  if (!response.ok || payload?.code !== 0) {
+    throw new Error(payload?.message || `HTTP ${response.status}`);
+  }
+  return payload?.data ?? null;
+}
 
 function setStatus(text, tone = "idle") {
   status.textContent = text;
@@ -45,25 +270,6 @@ function formatBytes(bytes) {
     index += 1;
   }
   return `${size.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
-}
-
-async function requestJson(url, options = {}) {
-  const headers = authHeaders({"Content-Type": "application/json", ...(options.headers || {})});
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
-  const text = await response.text();
-  const payload = text ? JSON.parse(text) : null;
-  if (!response.ok || payload?.code !== 0) {
-    throw new Error(payload?.message || `HTTP ${response.status}`);
-  }
-  return payload.data;
-}
-
-function authHeaders(headers = {}) {
-  const token = localStorage.getItem("accessToken");
-  return token ? {Authorization: `Bearer ${token}`, ...headers} : {...headers};
 }
 
 function formatTime(value = new Date()) {
@@ -115,7 +321,7 @@ function addImageMessage(role, content, imageUrl, time = new Date()) {
 async function sendChat(content) {
   return requestJson("/api/chat/send", {
     method: "POST",
-    body: JSON.stringify({sessionId: "frontend-demo", content, model: "deepseek"}),
+    body: JSON.stringify({sessionId: getFrontendSessionId(), content, model: "deepseek"}),
   }).then((data) => ({content: data.content, time: data.createTime}));
 }
 
@@ -203,10 +409,9 @@ async function streamChat(content) {
     }
   };
 
-  const postStream = (lastId = null) => fetch("/api/chat/stream", {
+  const postStream = (lastId = null) => fetchWithAuth("/api/chat/stream", {
     method: "POST",
-    headers: authHeaders({"Content-Type": "application/json"}),
-    body: JSON.stringify({sessionId: "frontend-demo", content, model: "deepseek", streamId, lastEventId: lastId}),
+    body: JSON.stringify({sessionId: getFrontendSessionId(), content, model: "deepseek", streamId, lastEventId: lastId}),
     signal: controller.signal,
   });
 
@@ -301,10 +506,9 @@ async function runAgent(content) {
     }
   };
 
-  const postStream = (lastId = null) => fetch("/api/agents/stream", {
+  const postStream = (lastId = null) => fetchWithAuth("/api/agents/stream", {
     method: "POST",
-    headers: authHeaders({"Content-Type": "application/json"}),
-    body: JSON.stringify({input: content, mode: "plan_execute", context: {city: "上海"}, sessionId: "frontend-demo", runId, lastEventId: lastId}),
+    body: JSON.stringify({input: content, mode: "plan_execute", context: {city: "上海"}, sessionId: getFrontendSessionId(), runId, lastEventId: lastId}),
     signal: controller.signal,
   });
 
@@ -333,36 +537,142 @@ function formatToolPayload(value) {
   return text.length > 180 ? `${text.slice(0, 180)}...` : text;
 }
 
-document.querySelectorAll(".nav").forEach((button) => {
+function activateView(view) {
+  currentView = view;
+  navButtons.forEach((button) => button.classList.toggle("active", button.dataset.view === view));
+  workspace.dataset.view = view;
+  if (!isAuthenticated() || !getCurrentUser()) {
+    renderAuthState();
+    return;
+  }
+  document.querySelectorAll(".panel").forEach((panel) => panel.classList.toggle("active", panel.dataset.panel === view));
+  title.textContent = titles[view];
+  setStatus("Ready", "idle");
+  if (view === "knowledge") {
+    loadDocuments().catch((error) => {
+      documentList.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(error.message)}</div>`;
+    });
+  }
+  if (view === "prompt") {
+    loadPrompts().catch((error) => {
+      promptOutput.textContent = `加载失败：${error.message}`;
+    });
+  }
+  if (view === "evaluation") {
+    loadEvaluation().catch((error) => {
+      evalOutput.textContent = `加载失败：${error.message}`;
+    });
+  }
+  if (view === "memory") {
+    loadMemory().catch((error) => {
+      memoryList.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(error.message)}</div>`;
+    });
+  }
+}
+
+navButtons.forEach((button) => {
   button.addEventListener("click", () => {
-    const view = button.dataset.view;
-    document.querySelectorAll(".nav").forEach((item) => item.classList.toggle("active", item === button));
-    document.querySelectorAll(".panel").forEach((panel) => panel.classList.toggle("active", panel.dataset.panel === view));
-    document.querySelector(".workspace").dataset.view = view;
-    title.textContent = titles[view];
-    setStatus("Ready", "idle");
-    if (view === "knowledge") {
-      loadDocuments().catch((error) => {
-        documentList.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(error.message)}</div>`;
-      });
+    if (!isAuthenticated()) {
+      renderAuthState();
+      return;
     }
-    if (view === "prompt") {
-      loadPrompts().catch((error) => {
-        promptOutput.textContent = `加载失败：${error.message}`;
-      });
-    }
-    if (view === "evaluation") {
-      loadEvaluation().catch((error) => {
-        evalOutput.textContent = `加载失败：${error.message}`;
-      });
-    }
-    if (view === "memory") {
-      loadMemory().catch((error) => {
-        memoryList.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(error.message)}</div>`;
-      });
-    }
+    activateView(button.dataset.view);
   });
 });
+
+showLoginButton.addEventListener("click", () => setAuthMode("login"));
+showRegisterButton.addEventListener("click", () => setAuthMode("register"));
+
+loginForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const username = loginUsername.value.trim();
+  const password = loginPassword.value;
+  if (!username || !password) {
+    setAuthFeedback("用户名和密码不能为空。", "error");
+    return;
+  }
+  setAuthFeedback("登录中...", "idle");
+  setStatus("登录中", "busy");
+  try {
+    const authTokens = await requestJson("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({username, password}),
+    }, {attachAuth: false, retryOnUnauthorized: false});
+    persistAuthSession(authTokens);
+    loginPassword.value = "";
+    renderAuthState();
+    setAuthFeedback("登录成功。", "ok");
+    activateView(currentView);
+    setStatus("已登录", "ok");
+  } catch (error) {
+    setAuthFeedback(`登录失败：${error.message}`, "error");
+    setStatus("登录失败", "error");
+  }
+});
+
+registerForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const username = registerUsername.value.trim();
+  const displayName = registerDisplayName.value.trim();
+  const password = registerPassword.value;
+  if (!username || !displayName || !password) {
+    setAuthFeedback("用户名、显示名称和密码不能为空。", "error");
+    return;
+  }
+  setAuthFeedback("注册中...", "idle");
+  setStatus("注册中", "busy");
+  try {
+    const user = await requestJson("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify({username, password, displayName}),
+    }, {attachAuth: false, retryOnUnauthorized: false});
+    loginUsername.value = user.username || username;
+    registerPassword.value = "";
+    setAuthMode("login");
+    setAuthFeedback(`注册成功，请使用 ${user.username || username} 登录。`, "ok");
+    setStatus("注册成功", "ok");
+  } catch (error) {
+    setAuthFeedback(`注册失败：${error.message}`, "error");
+    setStatus("注册失败", "error");
+  }
+});
+
+logoutButton.addEventListener("click", async () => {
+  const refreshToken = localStorage.getItem(STORAGE_KEYS.refreshToken);
+  setStatus("退出中", "busy");
+  try {
+    if (refreshToken) {
+      await requestJson("/api/auth/logout", {
+        method: "POST",
+        body: JSON.stringify({refreshToken}),
+      }, {retryOnUnauthorized: false});
+    }
+  } catch (error) {
+    setAuthFeedback(`退出时接口返回异常：${error.message}`, "error");
+  } finally {
+    await handleAuthExpired("已退出登录。");
+  }
+});
+
+async function restoreAuthSession() {
+  if (!localStorage.getItem(STORAGE_KEYS.accessToken)) {
+    renderAuthState();
+    setAuthMode(authMode);
+    setStatus("未登录", "idle");
+    return;
+  }
+  setStatus("校验登录态", "busy");
+  try {
+    const user = await requestJson("/api/auth/me", {method: "GET"});
+    setCurrentUser(user);
+    renderAuthState();
+    setAuthFeedback("登录态已恢复。", "ok");
+    activateView(currentView);
+    setStatus("已登录", "ok");
+  } catch (error) {
+    await handleAuthExpired(error.message || "登录校验失败，请重新登录。");
+  }
+}
 
 const promptList = document.querySelector("#prompt-list");
 const promptOutput = document.querySelector("#prompt-output");
@@ -657,12 +967,8 @@ document.querySelector("#knowledge-form").addEventListener("submit", async (even
   try {
     const body = new FormData();
     body.append("file", file);
-    const response = await fetch("/api/rag/documents/upload", {method: "POST", headers: authHeaders(), body});
-    const payload = await response.json();
-    if (!response.ok || payload?.code !== 0) {
-      throw new Error(payload?.message || `HTTP ${response.status}`);
-    }
-    knowledgeOutput.textContent = `已导入：${payload.data.name}，生成 ${payload.data.chunkCount} 个切片。`;
+    const data = await requestJson("/api/rag/documents/upload", {method: "POST", body});
+    knowledgeOutput.textContent = `已导入：${data.name}，生成 ${data.chunkCount} 个切片。`;
     knowledgeFile.value = "";
     selectedFile.textContent = "未选择文件";
     await loadDocuments();
@@ -1008,11 +1314,9 @@ document.querySelector("#eval-upload-form").addEventListener("submit", async (ev
     const body = new FormData();
     body.append("file", file);
     body.append("name", document.querySelector("#eval-name").value.trim() || file.name);
-    const response = await fetch("/api/rag/eval/datasets/upload", {method: "POST", headers: authHeaders(), body});
-    const payload = await response.json();
-    if (!response.ok || payload?.code !== 0) throw new Error(payload?.message || `HTTP ${response.status}`);
-    selectedEvalDatasetId = payload.data.datasetId;
-    evalOutput.textContent = `已上传评测集：${payload.data.name}，共 ${payload.data.questionCount} 个问题。`;
+    const data = await requestJson("/api/rag/eval/datasets/upload", {method: "POST", body});
+    selectedEvalDatasetId = data.datasetId;
+    evalOutput.textContent = `已上传评测集：${data.name}，共 ${data.questionCount} 个问题。`;
     evalFile.value = "";
     selectedEvalFile.textContent = "未选择文件";
     await loadEvaluation();
@@ -1197,7 +1501,7 @@ document.querySelector("#memory-save-form").addEventListener("submit", async (ev
   try {
     const item = await requestJson("/api/memory/save", {
       method: "POST",
-      body: JSON.stringify({content, memoryType, importanceScore: 0.85, sessionId: "frontend-demo"}),
+      body: JSON.stringify({content, memoryType, importanceScore: 0.85, sessionId: getFrontendSessionId()}),
     });
     document.querySelector("#memory-content").value = "";
     memoryOutput.textContent = `已保存长期记忆 #${item.memoryId}`;
@@ -1306,6 +1610,7 @@ document.querySelector("#run-memory-lifecycle").addEventListener("click", async 
 
 memoryWriteToggle.addEventListener("change", updateMemorySettings);
 memoryRecallToggle.addEventListener("change", updateMemorySettings);
+
 document.querySelector("#image-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const prompt = document.querySelector("#image-prompt").value.trim();
@@ -1333,3 +1638,7 @@ document.querySelector("#image-form").addEventListener("submit", async (event) =
 
 addMessage("assistant", "本地演示台已就绪。对话、知识库和文生图都可以通过左侧切换使用。");
 addImageMessage("assistant", "输入一句图片描述，我会调用后端文生图大模型返回图片。");
+setAuthMode("login");
+renderAuthState();
+activateView(currentView);
+restoreAuthSession();

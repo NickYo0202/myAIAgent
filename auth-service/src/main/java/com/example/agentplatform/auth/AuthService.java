@@ -15,6 +15,10 @@ import java.util.UUID;
 
 @Service
 class AuthService {
+    private static final int MAX_USERNAME_LENGTH = 64;
+    private static final int MAX_DISPLAY_NAME_LENGTH = 128;
+    private static final int MAX_PASSWORD_LENGTH = 128;
+
     private final UserAccountRepository userAccountRepository;
     private final UserSessionRepository userSessionRepository;
     private final PasswordEncoder passwordEncoder;
@@ -39,9 +43,9 @@ class AuthService {
     @Transactional
     UserResponse register(RegisterRequest request) {
         requireRequest(request);
-        String username = normalizeRequired(request.username(), "username");
-        String displayName = normalizeRequired(request.displayName(), "displayName");
-        String password = normalizeRequired(request.password(), "password");
+        String username = normalizeRequired(request.username(), "username", MAX_USERNAME_LENGTH);
+        String displayName = normalizeRequired(request.displayName(), "displayName", MAX_DISPLAY_NAME_LENGTH);
+        String password = normalizeRequired(request.password(), "password", MAX_PASSWORD_LENGTH);
         if (userAccountRepository.findByUsername(username).isPresent()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "username already exists");
         }
@@ -63,8 +67,8 @@ class AuthService {
     @Transactional
     AuthTokens login(LoginRequest request) {
         requireRequest(request);
-        String username = normalizeRequired(request.username(), "username");
-        String password = normalizeRequired(request.password(), "password");
+        String username = normalizeRequired(request.username(), "username", MAX_USERNAME_LENGTH);
+        String password = normalizeRequired(request.password(), "password", MAX_PASSWORD_LENGTH);
         UserAccount userAccount = userAccountRepository.findByUsername(username)
                 .orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "invalid username or password"));
         if (!userAccount.active()) {
@@ -94,7 +98,9 @@ class AuthService {
         if (!userAccount.active()) {
             throw new ApiException(HttpStatus.FORBIDDEN, "user is disabled");
         }
-        userSessionRepository.revokeById(userSession.id(), now);
+        if (userSessionRepository.revokeById(userSession.id(), now) != 1) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "refresh token is invalid or expired");
+        }
         return buildTokens(userAccount, newRefreshSession());
     }
 
@@ -107,7 +113,7 @@ class AuthService {
     UserResponse updateDisplayName(String authorizationHeader, UpdateProfileRequest request) {
         requireRequest(request);
         UserAccount userAccount = resolveUser(authorizationHeader);
-        String displayName = normalizeRequired(request.displayName(), "displayName");
+        String displayName = normalizeRequired(request.displayName(), "displayName", MAX_DISPLAY_NAME_LENGTH);
         Instant now = Instant.now();
         userAccountRepository.updateDisplayName(userAccount.userId(), displayName, now);
         return userAccountRepository.findByUserId(userAccount.userId())
@@ -119,8 +125,8 @@ class AuthService {
     void changePassword(String authorizationHeader, ChangePasswordRequest request) {
         requireRequest(request);
         UserAccount userAccount = resolveUser(authorizationHeader);
-        String oldPassword = normalizeRequired(request.oldPassword(), "oldPassword");
-        String newPassword = normalizeRequired(request.newPassword(), "newPassword");
+        String oldPassword = normalizeRequired(request.oldPassword(), "oldPassword", MAX_PASSWORD_LENGTH);
+        String newPassword = normalizeRequired(request.newPassword(), "newPassword", MAX_PASSWORD_LENGTH);
         if (!passwordEncoder.matches(oldPassword, userAccount.passwordHash())) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "old password is incorrect");
         }
@@ -195,6 +201,14 @@ class AuthService {
             throw new ApiException(HttpStatus.BAD_REQUEST, fieldName + " is required");
         }
         return value.trim();
+    }
+
+    private String normalizeRequired(String value, String fieldName, int maxLength) {
+        String normalized = normalizeRequired(value, fieldName);
+        if (normalized.length() > maxLength) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, fieldName + " must be at most " + maxLength + " characters");
+        }
+        return normalized;
     }
 
     private void requireRequest(Object request) {

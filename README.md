@@ -97,7 +97,7 @@ export RAG_RERANK_CANDIDATE_TOP_N=40
 
 通过 Nginx 统一入口访问 API 时，直接使用 `http://localhost:8080/api/...`。
 
-认证服务提供 `POST /api/auth/register`、`POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/refresh`、`POST /api/auth/logout`、`PUT /api/users/me`、`PUT /api/users/me/password`。登录成功后客户端应在后续请求中携带 `Authorization: Bearer <accessToken>`。`AUTH_JWT_SECRET` 通过环境变量或 Spring 配置注入，生产环境必须覆盖默认占位值。
+认证服务提供 `POST /api/auth/register`、`POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/refresh`、`POST /api/auth/logout`、`PUT /api/users/me`、`PUT /api/users/me/password`。登录成功后客户端应在后续请求中携带 `Authorization: Bearer <accessToken>`。`AUTH_JWT_SECRET` 必须通过环境变量或 Spring 配置显式注入。
 
 聊天流式输出使用模型原生 streaming：`POST /api/chat/stream` 会返回 `meta/token/metrics/error/done` SSE 事件。SSE replay buffer 使用 Redis Stream 保存短期事件，默认 TTL 30 分钟；客户端断线后可携带 `streamId + lastEventId` 重新请求补发缺失事件。Redis 不可用时，单实例会回退到进程内短期 buffer。
 

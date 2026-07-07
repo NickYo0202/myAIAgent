@@ -86,6 +86,36 @@ class AuthServiceIntegrationTest {
     }
 
     @Test
+    void registerRejectsOverlongFields() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"username":"%s","password":"Password123!","displayName":"Alice"}
+                                """.formatted("a".repeat(65))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(-1))
+                .andExpect(jsonPath("$.message").value("username must be at most 64 characters"));
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"username":"alice","password":"Password123!","displayName":"%s"}
+                                """.formatted("A".repeat(129))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(-1))
+                .andExpect(jsonPath("$.message").value("displayName must be at most 128 characters"));
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"username":"alice","password":"%s","displayName":"Alice"}
+                                """.formatted("p".repeat(129))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(-1))
+                .andExpect(jsonPath("$.message").value("password must be at most 128 characters"));
+    }
+
+    @Test
     void passwordStoredAsHash() throws Exception {
         register("alice", "Password123!", "Alice");
 

@@ -60,7 +60,8 @@ public class MemoryService {
         if (signals.stream().noneMatch(content::contains)) {
             return;
         }
-        UserMemory memory = new UserMemory(UUID.randomUUID().toString(), "dev-user", "preference", content, 0.70, session.id(), Instant.now());
+        String owner = session == null || session.userId() == null || session.userId().isBlank() ? "legacy-unowned" : session.userId();
+        UserMemory memory = new UserMemory(UUID.randomUUID().toString(), owner, "preference", content, 0.70, session == null ? "" : session.id(), Instant.now());
         memoryStore.saveMemory(memory);
     }
 

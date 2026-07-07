@@ -11,14 +11,19 @@ import com.example.agentplatform.util.chat.redis.*;
 import com.example.agentplatform.util.chat.vector.*;
 
 import com.example.agentplatform.common.web.ApiResponse;
+import com.example.agentplatform.common.auth.CurrentUser;
+import com.example.agentplatform.config.chat.CurrentUserExchange;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerSentEvent;
 
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 
 import java.time.Instant;
@@ -47,14 +52,14 @@ public class ChatController {
     private final ChatSessionLock sessionLock;
     private final ModelStreamService modelStreamService;
     private final ChatStreamReplayBuffer replayBuffer;
-    private final Map<String, ActiveStream> activeStreams = new ConcurrentHashMap<>();
+    private final ChatStreamRegistry streamRegistry;
     private final HttpClient httpClient = HttpClient.newHttpClient();
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final String ragBaseUrl = System.getenv().getOrDefault("RAG_BASE_URL", "http://rag-service:8083/api/rag").trim();
 
     public ChatController(LongTermMemoryService longTermMemoryService, ChatMemoryStore memoryStore, ChatRedisCache redisCache,
                           ChatSessionLock sessionLock, QueryRewriteService queryRewriteService, QueryRewriteMetrics queryRewriteMetrics,
-                          ModelStreamService modelStreamService, ChatStreamReplayBuffer replayBuffer) {
+                          ModelStreamService modelStreamService, ChatStreamReplayBuffer replayBuffer, ChatStreamRegistry streamRegistry) {
         this.longTermMemoryService = longTermMemoryService;
         this.memoryStore = memoryStore;
         this.sessions = new ConcurrentHashMap<>(memoryStore.loadSessions());
@@ -65,13 +70,15 @@ public class ChatController {
         this.queryRewriteMetrics = queryRewriteMetrics;
         this.modelStreamService = modelStreamService;
         this.replayBuffer = replayBuffer;
+        this.streamRegistry = streamRegistry;
     }
 
     @PostMapping("/session")
-    public ApiResponse<ChatSession> createSession(@RequestBody(required = false) CreateSessionRequest request) {
+    public ApiResponse<ChatSession> createSession(@RequestBody(required = false) CreateSessionRequest request, ServerWebExchange exchange) {
+        CurrentUser currentUser = currentUser(exchange);
         String id = UUID.randomUUID().toString();
         String title = request == null || request.title() == null ? "New Chat" : request.title();
-        ChatSession session = new ChatSession(id, title, "", Instant.now(), Instant.now(), new ArrayList<>());
+        ChatSession session = new ChatSession(id, title, "", Instant.now(), Instant.now(), new ArrayList<>(), currentUser.userId());
         sessions.put(id, session);
         memoryStore.saveSessions(sessions);
         redisCache.saveSession(session, recentMessages(session, 10));
@@ -79,8 +86,9 @@ public class ChatController {
     }
 
     @PostMapping("/send")
-    public ApiResponse<ChatMessage> send(@RequestBody SendMessageRequest request) {
-        ChatSession session = session(request.sessionId(), "Recovered Chat");
+    public ApiResponse<ChatMessage> send(@RequestBody SendMessageRequest request, ServerWebExchange exchange) {
+        CurrentUser currentUser = currentUser(exchange);
+        ChatSession session = session(request.sessionId(), "Recovered Chat", currentUser);
         // 会话级锁只保护同一 session 的并发生成，Redis 不可用时锁实现会 fail-open，主聊天链路仍然可用。
         ChatLockAttempt lock = sessionLock.tryLock(session.id());
         if (lock.conflict()) {
@@ -93,8 +101,8 @@ public class ChatController {
             List<ChatMessage> recent = recentMessages(session, 10);
             QueryRewriteResult rewriteResult = queryRewriteService.rewriteDetailed(request.content(), recent, session.summary());
             String rewrittenQuery = rewriteResult.rewrittenQuery();
-            List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70);
-            String memoryContext = longTermMemoryService.buildPromptContext(memories);
+            List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70, currentUser.userId());
+            String memoryContext = longTermMemoryService.buildPromptContext(memories, currentUser.userId());
             // 对话回答优先走知识库；知识库没有依据时才使用长期记忆或拒答，避免模型自由发挥。
             KnowledgeAnswerResult answerResult = knowledgeAnswerRouter.answerDetailed(request.content(), rewrittenQuery, session.summary(), recent, memoryContext);
             queryRewriteMetrics.recordRetrieval(rewriteResult, answerResult.ragHit());
@@ -102,7 +110,7 @@ public class ChatController {
             ChatMessage assistantMessage = new ChatMessage(UUID.randomUUID().toString(), "assistant", answer, estimateTokens(answer), false, Map.of("rewrittenQuery", rewrittenQuery), Instant.now());
             session.messages().add(assistantMessage);
             ChatSession updated = updateSession(session, memoryService.updateSummaryIfNeeded(session));
-            longTermMemoryService.captureAfterChat(updated, userMessage.id(), request.content(), answer);
+            longTermMemoryService.captureAfterChat(updated, userMessage.id(), request.content(), answer, currentUser.userId());
             memoryStore.saveSessions(sessions);
             redisCache.saveSession(updated, recentMessages(updated, 10));
             return ApiResponse.success(assistantMessage);
@@ -119,29 +127,36 @@ public class ChatController {
     }
 
     @GetMapping("/session/{sessionId}/state")
-    public ApiResponse<Map<String, Object>> state(@PathVariable("sessionId") String sessionId) {
+    public ApiResponse<Map<String, Object>> state(@PathVariable("sessionId") String sessionId, ServerWebExchange exchange) {
+        CurrentUser currentUser = currentUser(exchange);
+        ChatSession session = sessions.get(sessionId);
+        if (session != null) {
+            assertSessionOwner(session, currentUser);
+        }
         return ApiResponse.success(redisCache.state(sessionId).orElseGet(() -> Map.of("status", "UNKNOWN")));
     }
 
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public Flux<ServerSentEvent<Map<String, Object>>> stream(@RequestBody ChatStreamRequest request) {
+    public Flux<ServerSentEvent<Map<String, Object>>> stream(@RequestBody ChatStreamRequest request, ServerWebExchange exchange) {
+        CurrentUser currentUser = currentUser(exchange);
         String streamId = request.streamId() == null || request.streamId().isBlank() ? UUID.randomUUID().toString() : request.streamId();
         if (request.lastEventId() != null) {
+            assertStreamOwner(streamId, currentUser);
             return Flux.fromIterable(replayBuffer.replayOrError(streamId, request.lastEventId()))
                     .map(this::toSse);
         }
-        ChatSession session = session(request.sessionId(), "Stream Chat");
+        ChatSession session = session(request.sessionId(), "Stream Chat", currentUser);
         ChatMessage userMessage = new ChatMessage(UUID.randomUUID().toString(), "user", request.content(), estimateTokens(request.content()), false, Map.of(), Instant.now());
         session.messages().add(userMessage);
         List<ChatMessage> recent = recentMessages(session, 10);
         QueryRewriteResult rewriteResult = queryRewriteService.rewriteDetailed(request.content(), recent, session.summary());
         String rewrittenQuery = rewriteResult.rewrittenQuery();
-        List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70);
-        String memoryContext = longTermMemoryService.buildPromptContext(memories);
+        List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70, currentUser.userId());
+        String memoryContext = longTermMemoryService.buildPromptContext(memories, currentUser.userId());
         List<Map<String, Object>> chunks = retrieveKnowledge(request.sessionId(), request.content(), rewrittenQuery);
         queryRewriteMetrics.recordRetrieval(rewriteResult, !chunks.isEmpty());
-        ActiveStream active = new ActiveStream(session.id(), userMessage.id(), new StringBuilder(), new AtomicBoolean(false), new AtomicBoolean(false), new ConcurrentHashMap<>());
-        activeStreams.put(streamId, active);
+        ActiveChatStream active = new ActiveChatStream(session.id(), currentUser.userId(), userMessage.id(), new StringBuilder(), new AtomicBoolean(false), new AtomicBoolean(false), new ConcurrentHashMap<>());
+        streamRegistry.register(streamId, active);
         redisCache.markGenerating(session.id());
 
         Flux<ChatStreamEvent> events = chunks.isEmpty()
@@ -158,18 +173,17 @@ public class ChatController {
     }
 
     @PostMapping("/stream/{streamId}/cancel")
-    public ApiResponse<Map<String, Object>> cancel(@PathVariable("streamId") String streamId) {
-        ActiveStream active = activeStreams.get(streamId);
-        if (active != null) {
-            active.cancelled().set(true);
-        }
+    public ApiResponse<Map<String, Object>> cancel(@PathVariable("streamId") String streamId, ServerWebExchange exchange) {
+        CurrentUser currentUser = currentUser(exchange);
+        assertStreamOwner(streamId, currentUser);
+        streamRegistry.active(streamId).ifPresent(active -> active.cancelled().set(true));
         replayBuffer.cancel(streamId);
         modelStreamService.cancel(streamId);
         return ApiResponse.success(Map.of("streamId", streamId, "status", "cancelled"));
     }
 
 
-    private Flux<Long> cancelSignal(String streamId, ActiveStream active) {
+    private Flux<Long> cancelSignal(String streamId, ActiveChatStream active) {
         return Flux.interval(Duration.ofMillis(250))
                 .filter(ignored -> active.cancelled().get() || replayBuffer.isCancelled(streamId))
                 .next()
@@ -177,9 +191,11 @@ public class ChatController {
                 .flux();
     }
 
-    private ChatSession session(String sessionId, String fallbackTitle) {
+    private ChatSession session(String sessionId, String fallbackTitle, CurrentUser currentUser) {
         String id = sessionId == null || sessionId.isBlank() ? UUID.randomUUID().toString() : sessionId;
-        return sessions.computeIfAbsent(id, key -> new ChatSession(key, fallbackTitle, "", Instant.now(), Instant.now(), new ArrayList<>()));
+        ChatSession session = sessions.computeIfAbsent(id, key -> new ChatSession(key, fallbackTitle, "", Instant.now(), Instant.now(), new ArrayList<>(), currentUser.userId()));
+        assertSessionOwner(session, currentUser);
+        return session;
     }
 
     private List<ChatMessage> recentMessages(ChatSession session, int limit) {
@@ -188,7 +204,7 @@ public class ChatController {
     }
 
     private ChatSession updateSession(ChatSession session, String summary) {
-        ChatSession updated = new ChatSession(session.id(), session.title(), summary, session.createTime(), Instant.now(), session.messages());
+        ChatSession updated = new ChatSession(session.id(), session.title(), summary, session.createTime(), Instant.now(), session.messages(), session.userId());
         sessions.put(session.id(), updated);
         return updated;
     }
@@ -206,7 +222,7 @@ public class ChatController {
         );
     }
 
-    private void handleStreamEvent(String streamId, ActiveStream active, ChatStreamEvent event) {
+    private void handleStreamEvent(String streamId, ActiveChatStream active, ChatStreamEvent event) {
         replayBuffer.append(streamId, event);
         if (event.type() == ChatStreamEventType.TOKEN) {
             Object content = event.data().get("content");
@@ -219,7 +235,7 @@ public class ChatController {
         }
     }
 
-    private void finishStream(String streamId, ChatSession session, ActiveStream active) {
+    private void finishStream(String streamId, ChatSession session, ActiveChatStream active) {
         if (!active.saved().compareAndSet(false, true)) {
             return;
         }
@@ -232,10 +248,10 @@ public class ChatController {
         ChatMessage assistantMessage = new ChatMessage(UUID.randomUUID().toString(), "assistant", answer, estimateTokens(answer), false, metadata, Instant.now());
         session.messages().add(assistantMessage);
         ChatSession updated = updateSession(session, memoryService.updateSummaryIfNeeded(session));
-        longTermMemoryService.captureAfterChat(updated, active.userMessageId(), lastUserContent(session), answer);
+        longTermMemoryService.captureAfterChat(updated, active.userMessageId(), lastUserContent(session), answer, active.userId());
         memoryStore.saveSessions(sessions);
         redisCache.saveSession(updated, recentMessages(updated, 10));
-        activeStreams.remove(streamId);
+        streamRegistry.removeActive(streamId);
     }
 
     private String lastUserContent(ChatSession session) {
@@ -346,7 +362,21 @@ public class ChatController {
         return prompt.toString();
     }
 
-    private record ActiveStream(String sessionId, String userMessageId, StringBuilder answer, AtomicBoolean cancelled,
-                                AtomicBoolean saved, Map<String, Object> metrics) {
+    private CurrentUser currentUser(ServerWebExchange exchange) {
+        return CurrentUserExchange.required(exchange);
+    }
+
+    private void assertSessionOwner(ChatSession session, CurrentUser currentUser) {
+        if (session.userId() == null || session.userId().isBlank() || !session.userId().equals(currentUser.userId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
+        }
+    }
+
+    private void assertStreamOwner(String streamId, CurrentUser currentUser) {
+        streamRegistry.owner(streamId)
+                .filter(owner -> !owner.equals(currentUser.userId()) && !currentUser.isAdmin())
+                .ifPresent(owner -> {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
+                });
     }
 }

@@ -16,5 +16,13 @@ import java.time.Instant;
 
 import java.util.*;
 
-public record ChatSession(String id, String title, String summary, Instant createTime, Instant updateTime, List<ChatMessage> messages) {
+public record ChatSession(String id, String title, String summary, Instant createTime, Instant updateTime,
+                          List<ChatMessage> messages, String userId) {
+    public ChatSession(String id, String title, String summary, Instant createTime, Instant updateTime, List<ChatMessage> messages) {
+        this(id, title, summary, createTime, updateTime, messages, null);
+    }
+
+    public ChatSession {
+        userId = userId == null ? "" : userId;
+    }
 }

@@ -23,32 +23,35 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PromptServiceTest {
+    private static final String USER_A = "user-a";
+    private static final String USER_B = "user-b";
+
     @Test
     void templateCrudCreatesAndUpdatesTemplates() {
         InMemoryPromptMapper mapper = new InMemoryPromptMapper();
         PromptService service = new PromptService(mapper);
 
-        PromptTemplate created = service.create(new PromptTemplateCreateRequest("custom_scene", "自定义场景", "说明", "问题：{{question}}", List.of("question")));
-        PromptTemplate disabled = service.updateStatus(created.templateId(), "DISABLED");
-        PromptTemplate enabled = service.updateStatus(created.templateId(), "ACTIVE");
+        PromptTemplate created = service.create(USER_A, new PromptTemplateCreateRequest("custom_scene", "自定义场景", "说明", "问题：{{question}}", List.of("question")));
+        PromptTemplate disabled = service.updateStatus(USER_A, created.templateId(), "DISABLED");
+        PromptTemplate enabled = service.updateStatus(USER_A, created.templateId(), "ACTIVE");
 
         assertEquals("custom_scene", created.scene());
         assertEquals("自定义场景", created.name());
         assertEquals("DISABLED", disabled.status());
         assertEquals("ACTIVE", enabled.status());
-        assertEquals(1, service.templates("custom_scene").size());
+        assertEquals(1, service.templates(USER_A, "custom_scene").size());
     }
 
     @Test
     void activatingAndRollingBackVersionsChangesActiveVersion() {
         InMemoryPromptMapper mapper = new InMemoryPromptMapper();
         PromptService service = new PromptService(mapper);
-        PromptTemplate template = service.create(new PromptTemplateCreateRequest("rag_answer", "RAG 回答", "", "问题：{{question}}", List.of("question")));
+        PromptTemplate template = service.create(USER_A, new PromptTemplateCreateRequest("rag_answer", "RAG 回答", "", "问题：{{question}}", List.of("question")));
         String firstVersionId = template.activeVersionId();
-        PromptTemplateVersion second = service.addVersion(template.templateId(), new PromptVersionCreateRequest("新版问题：{{question}}", List.of("question")));
+        PromptTemplateVersion second = service.addVersion(USER_A, template.templateId(), new PromptVersionCreateRequest("新版问题：{{question}}", List.of("question")));
 
-        PromptTemplate activeSecond = service.activate(template.templateId(), second.versionId());
-        PromptTemplate rolledBack = service.activate(template.templateId(), firstVersionId);
+        PromptTemplate activeSecond = service.activate(USER_A, template.templateId(), second.versionId());
+        PromptTemplate rolledBack = service.activate(USER_A, template.templateId(), firstVersionId);
 
         assertEquals(second.versionId(), activeSecond.activeVersionId());
         assertEquals(firstVersionId, rolledBack.activeVersionId());
@@ -60,13 +63,13 @@ class PromptServiceTest {
     void renderReplacesVariablesAndWritesCallLog() {
         InMemoryPromptMapper mapper = new InMemoryPromptMapper();
         PromptService service = new PromptService(mapper);
-        service.create(new PromptTemplateCreateRequest("rag_answer", "RAG 回答", "", "问题：{{ question }}\n资料：{{sources}}", List.of("question", "sources")));
+        service.create(USER_A, new PromptTemplateCreateRequest("rag_answer", "RAG 回答", "", "问题：{{ question }}\n资料：{{sources}}", List.of("question", "sources")));
 
-        String rendered = service.render(new PromptRenderRequest("rag_answer", "", Map.of(
+        String rendered = service.render(USER_A, new PromptRenderRequest("rag_answer", "", Map.of(
                 "question", "什么是 RAG？",
                 "sources", "资料 A"
         ), "rag-service")).renderedPrompt();
-        List<PromptCallLog> logs = service.callLogs("");
+        List<PromptCallLog> logs = service.callLogs(USER_A, "");
 
         assertTrue(rendered.contains("问题：什么是 RAG？"));
         assertTrue(rendered.contains("资料：资料 A"));
@@ -79,18 +82,18 @@ class PromptServiceTest {
     void ownerScopedTemplatesAndLogsStayIsolated() {
         InMemoryPromptMapper mapper = new InMemoryPromptMapper();
         PromptService service = new PromptService(mapper);
-        PromptTemplate ownedByA = service.create("user-a", new PromptTemplateCreateRequest("custom_scene", "用户 A 模板", "", "A {{question}}", List.of("question")));
-        service.create("user-b", new PromptTemplateCreateRequest("custom_scene", "用户 B 模板", "", "B {{question}}", List.of("question")));
+        PromptTemplate ownedByA = service.create(USER_A, new PromptTemplateCreateRequest("custom_scene", "用户 A 模板", "", "A {{question}}", List.of("question")));
+        service.create(USER_B, new PromptTemplateCreateRequest("custom_scene", "用户 B 模板", "", "B {{question}}", List.of("question")));
 
-        String rendered = service.render("user-a", new PromptRenderRequest("custom_scene", "", Map.of("question", "问题"), "test")).renderedPrompt();
+        String rendered = service.render(USER_A, new PromptRenderRequest("custom_scene", "", Map.of("question", "问题"), "test")).renderedPrompt();
 
-        assertEquals(1, service.templates("user-a", "custom_scene").size());
-        assertEquals(1, service.templates("user-b", "custom_scene").size());
-        assertThrows(IllegalArgumentException.class, () -> service.detail("user-b", ownedByA.templateId()));
-        assertThrows(IllegalArgumentException.class, () -> service.updateStatus("user-b", ownedByA.templateId(), "DISABLED"));
+        assertEquals(1, service.templates(USER_A, "custom_scene").size());
+        assertEquals(1, service.templates(USER_B, "custom_scene").size());
+        assertThrows(PromptAccessDeniedException.class, () -> service.detail(USER_B, ownedByA.templateId()));
+        assertThrows(PromptAccessDeniedException.class, () -> service.updateStatus(USER_B, ownedByA.templateId(), "DISABLED"));
+        assertThrows(PromptAccessDeniedException.class, () -> service.callLogs(USER_B, ownedByA.templateId()));
         assertTrue(rendered.startsWith("A "));
-        assertEquals(1, service.callLogs("user-a", "").size());
-        assertEquals(0, service.callLogs("user-b", ownedByA.templateId()).size());
+        assertEquals(1, service.callLogs(USER_A, "").size());
     }
 
     private static final class InMemoryPromptMapper implements PromptMapper {
@@ -115,11 +118,15 @@ class PromptServiceTest {
         }
 
         @Override
-        public void addTemplateColumnIfMissing(String column, String definition) {
+        public void addTemplateOwnerUserIdColumnIfMissing() {
         }
 
         @Override
-        public void addCallLogColumnIfMissing(String column, String definition) {
+        public void addTemplateVisibilityColumnIfMissing() {
+        }
+
+        @Override
+        public void addCallLogOwnerUserIdColumnIfMissing() {
         }
 
         @Override
@@ -197,6 +204,18 @@ class PromptServiceTest {
         }
 
         @Override
+        public Map<String, Object> templateById(String templateId) {
+            return templates.get(templateId);
+        }
+
+        @Override
+        public List<Map<String, Object>> allTemplates(String scene) {
+            return templates.values().stream()
+                    .filter(template -> scene == null || scene.isBlank() || scene.equals(template.get("scene")))
+                    .toList();
+        }
+
+        @Override
         public Map<String, Object> activeTemplateByScene(String ownerUserId, String scene) {
             return templates.values().stream()
                     .filter(template -> ownerUserId.equals(template.get("owner_user_id")))
@@ -268,6 +287,13 @@ class PromptServiceTest {
         public List<Map<String, Object>> callLogs(String ownerUserId, String templateId) {
             return logs.stream()
                     .filter(log -> ownerUserId.equals(log.get("owner_user_id")))
+                    .filter(log -> templateId == null || templateId.isBlank() || templateId.equals(log.get("template_id")))
+                    .toList();
+        }
+
+        @Override
+        public List<Map<String, Object>> allCallLogs(String templateId) {
+            return logs.stream()
                     .filter(log -> templateId == null || templateId.isBlank() || templateId.equals(log.get("template_id")))
                     .toList();
         }

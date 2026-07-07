@@ -13,9 +13,13 @@ import com.example.agentplatform.util.rag.vector.*;
 
 import org.junit.jupiter.api.Test;
 
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -87,6 +91,33 @@ class RagCoreTest {
         assertTrue(prompt.contains("你是企业知识库 RAG 助手"));
         assertTrue(prompt.contains("Nova-Market 是什么？"));
         assertTrue(prompt.contains("[resume.md:1] Nova-Market"));
+    }
+
+    @Test
+    void managedPromptRequestForwardsAuthorizationHeader() throws Exception {
+        AtomicReference<String> authorization = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/prompts/render", exchange -> {
+            authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            byte[] response = "{\"code\":0,\"message\":\"success\",\"data\":{\"renderedPrompt\":\"managed prompt\"}}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            KnowledgeChunk source = chunk("c1", "项目经历", "Nova-Market 负责商品检索和知识库问答");
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/api/prompts";
+            RagAnswerGenerator generator = new RagAnswerGenerator("llm", baseUrl);
+
+            String prompt = generator.ragPrompt("Nova-Market 是什么？", List.of(source), "Bearer test-token");
+
+            assertEquals("managed prompt", prompt);
+            assertEquals("Bearer test-token", authorization.get());
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test

@@ -18,13 +18,11 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 
 @Service
 public class PromptService {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
-    private static final String LEGACY_USER = "legacy-user";
     private static final String SYSTEM_USER = "system";
     private static final String PRIVATE_VISIBILITY = "PRIVATE";
     private final PromptMapper mapper;
@@ -39,9 +37,9 @@ public class PromptService {
         mapper.createTemplateTable();
         mapper.createVersionTable();
         mapper.createCallLogTable();
-        addTemplateColumnIfMissing("owner_user_id", "VARCHAR(128) NOT NULL DEFAULT 'legacy-user'");
-        addTemplateColumnIfMissing("visibility", "VARCHAR(32) NOT NULL DEFAULT 'PRIVATE'");
-        addCallLogColumnIfMissing("owner_user_id", "VARCHAR(128) NOT NULL DEFAULT 'legacy-user'");
+        addColumnIfMissing(mapper::addTemplateOwnerUserIdColumnIfMissing);
+        addColumnIfMissing(mapper::addTemplateVisibilityColumnIfMissing);
+        addColumnIfMissing(mapper::addCallLogOwnerUserIdColumnIfMissing);
         dropLegacySceneUniqueIndex();
         seedDefault("rag_answer", "RAG 问答 Prompt", "只能基于给定资料回答；资料不足时说明不知道。\n\n问题：{{question}}\n\n资料：\n{{sources}}");
         seedDefault("query_rewrite", "Query Rewrite Prompt", "把用户追问改写成独立问题，保持原意，不添加历史中不存在的实体。\n\n原问题：{{query}}\n历史：{{history}}");
@@ -49,26 +47,20 @@ public class PromptService {
         seedDefault("chat_stream_grounded", "流式知识库回答 Prompt", "基于知识库上下文进行流式回答；没有依据时回答不知道。\n\n问题：{{question}}\n上下文：{{context}}");
     }
 
-    public List<PromptTemplate> templates(String scene) {
-        return templates(LEGACY_USER, scene);
-    }
-
     public List<PromptTemplate> templates(String ownerUserId, String scene) {
         return mapper.templates(owner(ownerUserId), scene == null ? "" : scene).stream().map(this::toTemplate).toList();
     }
 
-    public PromptTemplateDetail detail(String templateId) {
-        return detail(LEGACY_USER, templateId);
+    public List<PromptTemplate> adminTemplates(String ownerUserId, String scene) {
+        if (ownerUserId == null || ownerUserId.isBlank()) {
+            return mapper.allTemplates(scene == null ? "" : scene).stream().map(this::toTemplate).toList();
+        }
+        return templates(ownerUserId, scene);
     }
 
     public PromptTemplateDetail detail(String ownerUserId, String templateId) {
-        PromptTemplate template = Optional.ofNullable(mapper.template(templateId, owner(ownerUserId))).map(this::toTemplate)
-                .orElseThrow(() -> new IllegalArgumentException("Prompt 模板不存在。"));
+        PromptTemplate template = toTemplate(requireOwnedTemplate(ownerUserId, templateId, "Prompt 模板不存在。"));
         return new PromptTemplateDetail(template, versions(templateId));
-    }
-
-    public PromptTemplate create(PromptTemplateCreateRequest request) {
-        return create(LEGACY_USER, request);
     }
 
     public PromptTemplate create(String ownerUserId, PromptTemplateCreateRequest request) {
@@ -83,29 +75,20 @@ public class PromptService {
         return detail(ownerUserId, templateId).template();
     }
 
-    public PromptTemplateVersion addVersion(String templateId, PromptVersionCreateRequest request) {
-        return addVersion(LEGACY_USER, templateId, request);
-    }
-
     public PromptTemplateVersion addVersion(String ownerUserId, String templateId, PromptVersionCreateRequest request) {
         required(templateId, "templateId");
         String content = required(request.content(), "content");
-        if (mapper.template(templateId, owner(ownerUserId)) == null) {
-            throw new IllegalArgumentException("Prompt 模板不存在。");
-        }
+        requireOwnedTemplate(ownerUserId, templateId, "Prompt 模板不存在。");
         int nextVersion = mapper.maxVersionNo(templateId) + 1;
         String versionId = UUID.randomUUID().toString();
         mapper.insertVersion(new com.example.agentplatform.dao.prompt.PromptVersionRow(versionId, templateId, nextVersion, content, writeJson(request.variables()), "INACTIVE", Timestamp.from(Instant.now())));
         return toVersion(mapper.version(versionId));
     }
 
-    public PromptTemplate activate(String templateId, String versionId) {
-        return activate(LEGACY_USER, templateId, versionId);
-    }
-
     public PromptTemplate activate(String ownerUserId, String templateId, String versionId) {
         String owner = owner(ownerUserId);
-        if (mapper.template(templateId, owner) == null || mapper.versionOfTemplate(templateId, versionId) == null) {
+        requireOwnedTemplate(owner, templateId, "Prompt 模板或版本不存在。");
+        if (mapper.versionOfTemplate(templateId, versionId) == null) {
             throw new IllegalArgumentException("Prompt 模板或版本不存在。");
         }
         if (mapper.activateVersion(templateId, owner, versionId, Timestamp.from(Instant.now())) == 0) {
@@ -115,20 +98,14 @@ public class PromptService {
         return detail(ownerUserId, templateId).template();
     }
 
-    public PromptTemplate updateStatus(String templateId, String status) {
-        return updateStatus(LEGACY_USER, templateId, status);
-    }
-
     public PromptTemplate updateStatus(String ownerUserId, String templateId, String status) {
         String normalized = "DISABLED".equalsIgnoreCase(status) ? "DISABLED" : "ACTIVE";
-        if (mapper.updateTemplateStatus(templateId, owner(ownerUserId), normalized, Timestamp.from(Instant.now())) == 0) {
+        String owner = owner(ownerUserId);
+        requireOwnedTemplate(owner, templateId, "Prompt 模板不存在。");
+        if (mapper.updateTemplateStatus(templateId, owner, normalized, Timestamp.from(Instant.now())) == 0) {
             throw new IllegalArgumentException("Prompt 模板不存在。");
         }
         return detail(ownerUserId, templateId).template();
-    }
-
-    public PromptRenderResponse render(PromptRenderRequest request) {
-        return render(LEGACY_USER, request);
     }
 
     public PromptRenderResponse render(String ownerUserId, PromptRenderRequest request) {
@@ -147,26 +124,30 @@ public class PromptService {
         }
     }
 
-    public PromptRenderResponse renderPreview(PromptRenderRequest request) {
-        return renderPreview(LEGACY_USER, request);
-    }
-
     public PromptRenderResponse renderPreview(String ownerUserId, PromptRenderRequest request) {
         PromptTemplate template = resolveTemplate(ownerUserId, request.templateId(), blank(request.scene()));
         PromptTemplateVersion version = toVersion(mapper.version(template.activeVersionId()));
         return new PromptRenderResponse(template.templateId(), version.versionId(), template.scene(), renderer.render(version.content(), request.variables()));
     }
 
-    public List<PromptTemplateVersion> versions(String templateId) {
+    private List<PromptTemplateVersion> versions(String templateId) {
         return mapper.versions(templateId).stream().map(this::toVersion).toList();
     }
 
-    public List<PromptCallLog> callLogs(String templateId) {
-        return callLogs(LEGACY_USER, templateId);
+    public List<PromptCallLog> callLogs(String ownerUserId, String templateId) {
+        if (templateId != null && !templateId.isBlank()) {
+            requireOwnedTemplate(ownerUserId, templateId, "Prompt 模板不存在。");
+        }
+        return mapper.callLogs(owner(ownerUserId), templateId == null ? "" : templateId).stream().map(row -> new PromptCallLog(
+                string(row, "id"), string(row, "template_id"), string(row, "version_id"), string(row, "scene"), string(row, "caller"), bool(row, "success"), longValue(row, "latency_ms"), instant(row, "create_time"), string(row, "owner_user_id")
+        )).toList();
     }
 
-    public List<PromptCallLog> callLogs(String ownerUserId, String templateId) {
-        return mapper.callLogs(owner(ownerUserId), templateId == null ? "" : templateId).stream().map(row -> new PromptCallLog(
+    public List<PromptCallLog> adminCallLogs(String ownerUserId, String templateId) {
+        List<Map<String, Object>> rows = ownerUserId == null || ownerUserId.isBlank()
+                ? mapper.allCallLogs(templateId == null ? "" : templateId)
+                : mapper.callLogs(owner(ownerUserId), templateId == null ? "" : templateId);
+        return rows.stream().map(row -> new PromptCallLog(
                 string(row, "id"), string(row, "template_id"), string(row, "version_id"), string(row, "scene"), string(row, "caller"), bool(row, "success"), longValue(row, "latency_ms"), instant(row, "create_time"), string(row, "owner_user_id")
         )).toList();
     }
@@ -191,7 +172,7 @@ public class PromptService {
 
     private PromptTemplate resolveTemplate(String ownerUserId, String templateId, String scene) {
         String owner = owner(ownerUserId);
-        Map<String, Object> row = templateId != null && !templateId.isBlank() ? mapper.template(templateId, owner) : mapper.activeTemplateBySceneForRender(owner, scene);
+        Map<String, Object> row = templateId != null && !templateId.isBlank() ? requireOwnedTemplate(owner, templateId, "没有可用的 Prompt 模板。") : mapper.activeTemplateBySceneForRender(owner, scene);
         if (row == null || row.isEmpty()) {
             throw new IllegalArgumentException("没有可用的 Prompt 模板。");
         }
@@ -200,6 +181,19 @@ public class PromptService {
             throw new IllegalArgumentException("Prompt 模板未启用。");
         }
         return template;
+    }
+
+    private Map<String, Object> requireOwnedTemplate(String ownerUserId, String templateId, String notFoundMessage) {
+        String owner = owner(ownerUserId);
+        Map<String, Object> row = mapper.template(templateId, owner);
+        if (row != null && !row.isEmpty()) {
+            return row;
+        }
+        Map<String, Object> anyOwner = mapper.templateById(templateId);
+        if (anyOwner != null && !anyOwner.isEmpty()) {
+            throw new PromptAccessDeniedException("forbidden");
+        }
+        throw new IllegalArgumentException(notFoundMessage);
     }
 
     private void log(String ownerUserId, String templateId, String versionId, String scene, Map<String, Object> variables, String rendered, String caller, boolean success, long latencyMs) {
@@ -226,15 +220,10 @@ public class PromptService {
     }
 
     private String owner(String ownerUserId) {
-        return ownerUserId == null || ownerUserId.isBlank() ? LEGACY_USER : ownerUserId.trim();
-    }
-
-    private void addTemplateColumnIfMissing(String column, String definition) {
-        addColumnIfMissing(() -> mapper.addTemplateColumnIfMissing(column, definition));
-    }
-
-    private void addCallLogColumnIfMissing(String column, String definition) {
-        addColumnIfMissing(() -> mapper.addCallLogColumnIfMissing(column, definition));
+        if (ownerUserId == null || ownerUserId.isBlank()) {
+            throw new IllegalArgumentException("userId 不能为空。");
+        }
+        return ownerUserId.trim();
     }
 
     private void addColumnIfMissing(Runnable migration) {

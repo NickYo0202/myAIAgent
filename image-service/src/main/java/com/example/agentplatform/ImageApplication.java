@@ -7,6 +7,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.stereotype.Component;
 import org.springframework.web.bind.annotation.*;
 
 import java.net.URI;
@@ -29,7 +30,11 @@ public class ImageApplication {
 @RestController
 @RequestMapping("/api/images")
 class ImageController {
-    private final ImageModelClient imageModelClient = new ImageModelClient();
+    private final ImageModelClient imageModelClient;
+
+    ImageController(ImageModelClient imageModelClient) {
+        this.imageModelClient = imageModelClient;
+    }
 
     @PostMapping("/generate")
     ApiResponse<ImageJob> generate(@RequestBody ImageRequest request) {
@@ -49,6 +54,7 @@ record ImageJob(String jobId, String status, String prompt, String imageUrl, Ins
     }
 }
 
+@Component
 class ImageModelClient {
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
     private final ObjectMapper objectMapper = new ObjectMapper();

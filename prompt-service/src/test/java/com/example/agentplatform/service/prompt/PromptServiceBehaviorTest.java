@@ -15,6 +15,8 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PromptServiceBehaviorTest {
+    private static final String USER_A = "user-a";
+
     @Test
     void seedDoesNotInsertDuplicateWhenSceneExistsButDisabled() {
         InMemoryPromptMapper mapper = new InMemoryPromptMapper();
@@ -32,11 +34,11 @@ class PromptServiceBehaviorTest {
     void activateRejectsVersionFromAnotherTemplate() {
         PromptService service = new PromptService(new InMemoryPromptMapper());
         service.init();
-        String first = service.create(new PromptTemplateCreateRequest("custom_a", "A", "", "A {{x}}", List.of("x"))).templateId();
-        String second = service.create(new PromptTemplateCreateRequest("custom_b", "B", "", "B {{x}}", List.of("x"))).templateId();
-        String secondVersion = service.addVersion(second, new PromptVersionCreateRequest("B2 {{x}}", List.of("x"))).versionId();
+        String first = service.create(USER_A, new PromptTemplateCreateRequest("custom_a", "A", "", "A {{x}}", List.of("x"))).templateId();
+        String second = service.create(USER_A, new PromptTemplateCreateRequest("custom_b", "B", "", "B {{x}}", List.of("x"))).templateId();
+        String secondVersion = service.addVersion(USER_A, second, new PromptVersionCreateRequest("B2 {{x}}", List.of("x"))).versionId();
 
-        assertThrows(IllegalArgumentException.class, () -> service.activate(first, secondVersion));
+        assertThrows(IllegalArgumentException.class, () -> service.activate(USER_A, first, secondVersion));
     }
 
     private static final class InMemoryPromptMapper implements PromptMapper {
@@ -48,8 +50,9 @@ class PromptServiceBehaviorTest {
         public void createVersionTable() {}
         public void createCallLogTable() {}
         public void dropSceneUniqueIndexIfExists() {}
-        public void addTemplateColumnIfMissing(String column, String definition) {}
-        public void addCallLogColumnIfMissing(String column, String definition) {}
+        public void addTemplateOwnerUserIdColumnIfMissing() {}
+        public void addTemplateVisibilityColumnIfMissing() {}
+        public void addCallLogOwnerUserIdColumnIfMissing() {}
         public void insertTemplate(com.example.agentplatform.dao.prompt.PromptTemplateRow row) {
             Map<String, Object> map = new HashMap<>();
             map.put("id", row.id()); map.put("scene", row.scene()); map.put("name", row.name()); map.put("description", row.description());
@@ -71,6 +74,8 @@ class PromptServiceBehaviorTest {
         public int updateTemplateStatus(String templateId, String ownerUserId, String status, Timestamp updateTime) { Map<String, Object> template = templates.get(templateId); if (template == null || !ownerUserId.equals(template.get("owner_user_id"))) return 0; template.put("status", status); return 1; }
         public List<Map<String, Object>> templates(String ownerUserId, String scene) { return templates.values().stream().filter(t -> ownerUserId.equals(t.get("owner_user_id"))).filter(t -> scene == null || scene.isBlank() || scene.equals(t.get("scene"))).toList(); }
         public Map<String, Object> template(String templateId, String ownerUserId) { Map<String, Object> template = templates.get(templateId); return template != null && ownerUserId.equals(template.get("owner_user_id")) ? template : null; }
+        public Map<String, Object> templateById(String templateId) { return templates.get(templateId); }
+        public List<Map<String, Object>> allTemplates(String scene) { return templates.values().stream().filter(t -> scene == null || scene.isBlank() || scene.equals(t.get("scene"))).toList(); }
         public Map<String, Object> activeTemplateByScene(String ownerUserId, String scene) { return templates.values().stream().filter(t -> ownerUserId.equals(t.get("owner_user_id"))).filter(t -> scene.equals(t.get("scene")) && "ACTIVE".equals(t.get("status"))).findFirst().orElse(null); }
         public Map<String, Object> activeTemplateBySceneForRender(String ownerUserId, String scene) { return templates.values().stream().filter(t -> ownerUserId.equals(t.get("owner_user_id")) || "system".equals(t.get("owner_user_id"))).filter(t -> scene.equals(t.get("scene")) && "ACTIVE".equals(t.get("status"))).findFirst().orElse(null); }
         public Map<String, Object> templateByScene(String ownerUserId, String scene) { return templates.values().stream().filter(t -> ownerUserId.equals(t.get("owner_user_id"))).filter(t -> scene.equals(t.get("scene"))).findFirst().orElse(null); }
@@ -85,5 +90,6 @@ class PromptServiceBehaviorTest {
             logs.add(map);
         }
         public List<Map<String, Object>> callLogs(String ownerUserId, String templateId) { return logs.stream().filter(log -> ownerUserId.equals(log.get("owner_user_id"))).toList(); }
+        public List<Map<String, Object>> allCallLogs(String templateId) { return logs; }
     }
 }

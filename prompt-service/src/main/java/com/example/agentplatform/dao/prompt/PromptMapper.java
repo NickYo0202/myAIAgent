@@ -24,11 +24,14 @@ public interface PromptMapper {
     @Update("ALTER TABLE prompt_template DROP INDEX uk_scene")
     void dropSceneUniqueIndexIfExists();
 
-    @Update("ALTER TABLE prompt_template ADD COLUMN ${column} ${definition}")
-    void addTemplateColumnIfMissing(@Param("column") String column, @Param("definition") String definition);
+    @Update("ALTER TABLE prompt_template ADD COLUMN owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user'")
+    void addTemplateOwnerUserIdColumnIfMissing();
 
-    @Update("ALTER TABLE prompt_call_log ADD COLUMN ${column} ${definition}")
-    void addCallLogColumnIfMissing(@Param("column") String column, @Param("definition") String definition);
+    @Update("ALTER TABLE prompt_template ADD COLUMN visibility VARCHAR(32) NOT NULL DEFAULT 'PRIVATE'")
+    void addTemplateVisibilityColumnIfMissing();
+
+    @Update("ALTER TABLE prompt_call_log ADD COLUMN owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user'")
+    void addCallLogOwnerUserIdColumnIfMissing();
 
     @Insert("INSERT INTO prompt_template(id,scene,name,description,status,active_version_id,owner_user_id,visibility,create_time,update_time) VALUES(#{id},#{scene},#{name},#{description},#{status},#{activeVersionId},#{ownerUserId},#{visibility},#{createTime},#{updateTime})")
     void insertTemplate(PromptTemplateRow row);
@@ -50,6 +53,12 @@ public interface PromptMapper {
 
     @Select("SELECT id,scene,name,description,status,active_version_id,owner_user_id,visibility,create_time,update_time FROM prompt_template WHERE id=#{templateId} AND owner_user_id=#{ownerUserId}")
     Map<String, Object> template(@Param("templateId") String templateId, @Param("ownerUserId") String ownerUserId);
+
+    @Select("SELECT id,scene,name,description,status,active_version_id,owner_user_id,visibility,create_time,update_time FROM prompt_template WHERE id=#{templateId}")
+    Map<String, Object> templateById(@Param("templateId") String templateId);
+
+    @Select("SELECT id,scene,name,description,status,active_version_id,owner_user_id,visibility,create_time,update_time FROM prompt_template WHERE (#{scene} IS NULL OR #{scene}='' OR scene=#{scene}) ORDER BY update_time DESC LIMIT 200")
+    List<Map<String, Object>> allTemplates(@Param("scene") String scene);
 
     @Select("SELECT id,scene,name,description,status,active_version_id,owner_user_id,visibility,create_time,update_time FROM prompt_template WHERE scene=#{scene} AND status='ACTIVE' AND owner_user_id=#{ownerUserId} ORDER BY update_time DESC, create_time DESC, id DESC LIMIT 1")
     Map<String, Object> activeTemplateByScene(@Param("ownerUserId") String ownerUserId, @Param("scene") String scene);
@@ -77,4 +86,7 @@ public interface PromptMapper {
 
     @Select("SELECT id,template_id,version_id,scene,owner_user_id,caller,success,latency_ms,create_time FROM prompt_call_log WHERE owner_user_id=#{ownerUserId} AND (#{templateId} IS NULL OR #{templateId}='' OR template_id=#{templateId}) ORDER BY create_time DESC LIMIT 100")
     List<Map<String, Object>> callLogs(@Param("ownerUserId") String ownerUserId, @Param("templateId") String templateId);
+
+    @Select("SELECT id,template_id,version_id,scene,owner_user_id,caller,success,latency_ms,create_time FROM prompt_call_log WHERE (#{templateId} IS NULL OR #{templateId}='' OR template_id=#{templateId}) ORDER BY create_time DESC LIMIT 100")
+    List<Map<String, Object>> allCallLogs(@Param("templateId") String templateId);
 }

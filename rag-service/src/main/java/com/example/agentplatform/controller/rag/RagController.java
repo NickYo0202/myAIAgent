@@ -32,6 +32,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -99,7 +100,8 @@ public class RagController {
     }
 
     @PostMapping("/query")
-    public ApiResponse<RagAnswerResponse> query(@RequestBody RagQuery request) {
+    public ApiResponse<RagAnswerResponse> query(@RequestBody RagQuery request,
+                                                @RequestHeader(value = "Authorization", required = false) String authorizationHeader) {
         String question = request.question() == null ? "" : request.question().trim();
         if (question.isBlank()) {
             throw new IllegalArgumentException("问题不能为空。");
@@ -107,7 +109,7 @@ public class RagController {
         int topK = request.topK() > 0 ? request.topK() : 5;
         List<ChunkHit> hits = knowledgeBase().retrieve(currentUserId(), new RetrieveRequest(null, "default", null, question, question, topK * 4, topK * 4, topK));
         List<KnowledgeChunk> sources = hits.stream().map(ChunkHit::toKnowledgeChunk).toList();
-        String answer = new RagAnswerGenerator(runtime.answerMode(), promptServiceBaseUrl).generate(question, sources);
+        String answer = new RagAnswerGenerator(runtime.answerMode(), promptServiceBaseUrl).generate(question, sources, authorizationHeader);
         return ApiResponse.success(new RagAnswerResponse(answer, hits.stream().map(RagSourceView::from).toList()));
     }
 

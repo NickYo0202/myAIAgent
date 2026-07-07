@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -14,7 +15,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Map;
+import java.util.Optional;
 
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -30,6 +33,9 @@ class ImageAuthFeatureTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @MockBean
+    private ImageModelClient imageModelClient;
+
     @Test
     void generateRequiresBearerToken() throws Exception {
         mockMvc.perform(post("/api/images/generate")
@@ -41,12 +47,16 @@ class ImageAuthFeatureTest {
 
     @Test
     void generateAcceptsValidBearerToken() throws Exception {
+        when(imageModelClient.generate("test", 0, 0)).thenReturn(Optional.of("https://example.test/image.png"));
+
         mockMvc.perform(post("/api/images/generate")
                         .header("Authorization", "Bearer " + token("user-a", "alice", "USER"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("prompt", "test"))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(-1));
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.userId").value("user-a"))
+                .andExpect(jsonPath("$.data.imageUrl").value("https://example.test/image.png"));
     }
 
     private String token(String userId, String username, String role) throws Exception {

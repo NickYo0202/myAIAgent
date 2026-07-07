@@ -20,12 +20,12 @@ class PromptServiceBehaviorTest {
         InMemoryPromptMapper mapper = new InMemoryPromptMapper();
         PromptService service = new PromptService(mapper);
         service.init();
-        String templateId = service.templates("rag_answer").get(0).templateId();
-        service.updateStatus(templateId, "DISABLED");
+        String templateId = service.templates("system", "rag_answer").get(0).templateId();
+        service.updateStatus("system", templateId, "DISABLED");
 
         service.init();
 
-        assertEquals(1, service.templates("rag_answer").size());
+        assertEquals(1, service.templates("system", "rag_answer").size());
     }
 
     @Test
@@ -48,10 +48,12 @@ class PromptServiceBehaviorTest {
         public void createVersionTable() {}
         public void createCallLogTable() {}
         public void dropSceneUniqueIndexIfExists() {}
+        public void addTemplateColumnIfMissing(String column, String definition) {}
+        public void addCallLogColumnIfMissing(String column, String definition) {}
         public void insertTemplate(com.example.agentplatform.dao.prompt.PromptTemplateRow row) {
             Map<String, Object> map = new HashMap<>();
             map.put("id", row.id()); map.put("scene", row.scene()); map.put("name", row.name()); map.put("description", row.description());
-            map.put("status", row.status()); map.put("active_version_id", row.activeVersionId()); map.put("create_time", row.createTime()); map.put("update_time", row.updateTime());
+            map.put("status", row.status()); map.put("active_version_id", row.activeVersionId()); map.put("owner_user_id", row.ownerUserId()); map.put("visibility", row.visibility()); map.put("create_time", row.createTime()); map.put("update_time", row.updateTime());
             templates.put(row.id(), map);
         }
         public void insertVersion(com.example.agentplatform.dao.prompt.PromptVersionRow row) {
@@ -60,17 +62,18 @@ class PromptServiceBehaviorTest {
             map.put("variables", row.variablesJson()); map.put("status", row.status()); map.put("create_time", row.createTime());
             versions.put(row.id(), map);
         }
-        public void activateVersion(String templateId, String versionId, Timestamp updateTime) { templates.get(templateId).put("active_version_id", versionId); }
+        public int activateVersion(String templateId, String ownerUserId, String versionId, Timestamp updateTime) { Map<String, Object> template = templates.get(templateId); if (template == null || !ownerUserId.equals(template.get("owner_user_id"))) return 0; template.put("active_version_id", versionId); return 1; }
         public void markActiveVersion(String templateId, String versionId) {
             versions.values().stream()
                     .filter(version -> templateId.equals(version.get("template_id")))
                     .forEach(version -> version.put("status", versionId.equals(version.get("id")) ? "ACTIVE" : "INACTIVE"));
         }
-        public void updateTemplateStatus(String templateId, String status, Timestamp updateTime) { templates.get(templateId).put("status", status); }
-        public List<Map<String, Object>> templates(String scene) { return templates.values().stream().filter(t -> scene == null || scene.isBlank() || scene.equals(t.get("scene"))).toList(); }
-        public Map<String, Object> template(String templateId) { return templates.get(templateId); }
-        public Map<String, Object> activeTemplateByScene(String scene) { return templates.values().stream().filter(t -> scene.equals(t.get("scene")) && "ACTIVE".equals(t.get("status"))).findFirst().orElse(null); }
-        public Map<String, Object> templateByScene(String scene) { return templates.values().stream().filter(t -> scene.equals(t.get("scene"))).findFirst().orElse(null); }
+        public int updateTemplateStatus(String templateId, String ownerUserId, String status, Timestamp updateTime) { Map<String, Object> template = templates.get(templateId); if (template == null || !ownerUserId.equals(template.get("owner_user_id"))) return 0; template.put("status", status); return 1; }
+        public List<Map<String, Object>> templates(String ownerUserId, String scene) { return templates.values().stream().filter(t -> ownerUserId.equals(t.get("owner_user_id"))).filter(t -> scene == null || scene.isBlank() || scene.equals(t.get("scene"))).toList(); }
+        public Map<String, Object> template(String templateId, String ownerUserId) { Map<String, Object> template = templates.get(templateId); return template != null && ownerUserId.equals(template.get("owner_user_id")) ? template : null; }
+        public Map<String, Object> activeTemplateByScene(String ownerUserId, String scene) { return templates.values().stream().filter(t -> ownerUserId.equals(t.get("owner_user_id"))).filter(t -> scene.equals(t.get("scene")) && "ACTIVE".equals(t.get("status"))).findFirst().orElse(null); }
+        public Map<String, Object> activeTemplateBySceneForRender(String ownerUserId, String scene) { return templates.values().stream().filter(t -> ownerUserId.equals(t.get("owner_user_id")) || "system".equals(t.get("owner_user_id"))).filter(t -> scene.equals(t.get("scene")) && "ACTIVE".equals(t.get("status"))).findFirst().orElse(null); }
+        public Map<String, Object> templateByScene(String ownerUserId, String scene) { return templates.values().stream().filter(t -> ownerUserId.equals(t.get("owner_user_id"))).filter(t -> scene.equals(t.get("scene"))).findFirst().orElse(null); }
         public List<Map<String, Object>> versions(String templateId) { return versions.values().stream().filter(v -> templateId.equals(v.get("template_id"))).toList(); }
         public Map<String, Object> version(String versionId) { return versions.get(versionId); }
         public Map<String, Object> versionOfTemplate(String templateId, String versionId) { Map<String, Object> version = versions.get(versionId); return version != null && templateId.equals(version.get("template_id")) ? version : null; }
@@ -78,9 +81,9 @@ class PromptServiceBehaviorTest {
         public void insertCallLog(com.example.agentplatform.dao.prompt.PromptCallLogRow row) {
             Map<String, Object> map = new HashMap<>();
             map.put("id", row.id()); map.put("template_id", row.templateId()); map.put("version_id", row.versionId()); map.put("scene", row.scene());
-            map.put("caller", row.caller()); map.put("success", row.success()); map.put("latency_ms", row.latencyMs()); map.put("create_time", Timestamp.from(Instant.now()));
+            map.put("owner_user_id", row.ownerUserId()); map.put("caller", row.caller()); map.put("success", row.success()); map.put("latency_ms", row.latencyMs()); map.put("create_time", Timestamp.from(Instant.now()));
             logs.add(map);
         }
-        public List<Map<String, Object>> callLogs(String templateId) { return logs; }
+        public List<Map<String, Object>> callLogs(String ownerUserId, String templateId) { return logs.stream().filter(log -> ownerUserId.equals(log.get("owner_user_id"))).toList(); }
     }
 }

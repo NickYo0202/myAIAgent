@@ -1,5 +1,7 @@
 package com.example.agentplatform;
 
+import com.example.agentplatform.common.auth.CurrentUser;
+import com.example.agentplatform.common.auth.CurrentUserContext;
 import com.example.agentplatform.common.web.ApiResponse;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -27,15 +29,24 @@ class ModelController {
 
     @GetMapping
     ApiResponse<List<ModelProfile>> list() {
-        return ApiResponse.success(models);
+        return ApiResponse.success(modelsFor(CurrentUserContext.requireCurrentUser()));
     }
 
     @PostMapping("/route")
     ApiResponse<ModelProfile> route(@RequestBody RouteRequest request) {
-        return ApiResponse.success(models.stream()
-                .filter(model -> model.scene().equalsIgnoreCase(request.scene()))
+        List<ModelProfile> visibleModels = modelsFor(CurrentUserContext.requireCurrentUser());
+        String scene = request == null || request.scene() == null ? "" : request.scene();
+        return ApiResponse.success(visibleModels.stream()
+                .filter(model -> model.scene().equalsIgnoreCase(scene))
                 .findFirst()
-                .orElse(models.get(0)));
+                .orElse(visibleModels.get(0)));
+    }
+
+    private List<ModelProfile> modelsFor(CurrentUser currentUser) {
+        if (currentUser.isAdmin()) {
+            return models;
+        }
+        return models;
     }
 }
 

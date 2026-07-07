@@ -231,6 +231,7 @@ services:
       SPRING_DATASOURCE_USERNAME: ${PROMPT_SPRING_DATASOURCE_USERNAME:-root}
       SPRING_DATASOURCE_PASSWORD: ${PROMPT_SPRING_DATASOURCE_PASSWORD:-agent_root}
       SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
     ports:
       - "8089:8089"
     depends_on:
@@ -268,6 +269,7 @@ services:
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
       DASHSCOPE_IMAGE_BASE_URL: ${DASHSCOPE_IMAGE_BASE_URL:-https://dashscope.aliyuncs.com/api/v1}
       QWEN_IMAGE_MODEL: ${QWEN_IMAGE_MODEL:-qwen-image-2.0-pro}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
     ports:
       - "8086:8086"
 
@@ -277,6 +279,8 @@ services:
       dockerfile: Dockerfile.service
       args:
         SERVICE: model-service
+    environment:
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
     ports:
       - "8087:8087"
 

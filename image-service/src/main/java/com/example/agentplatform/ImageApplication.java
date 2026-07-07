@@ -1,5 +1,7 @@
 package com.example.agentplatform;
 
+import com.example.agentplatform.common.auth.CurrentUser;
+import com.example.agentplatform.common.auth.CurrentUserContext;
 import com.example.agentplatform.common.web.ApiResponse;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -31,8 +33,9 @@ class ImageController {
 
     @PostMapping("/generate")
     ApiResponse<ImageJob> generate(@RequestBody ImageRequest request) {
+        CurrentUser currentUser = CurrentUserContext.requireCurrentUser();
         return imageModelClient.generate(request.prompt(), request.width(), request.height())
-                .map(imageUrl -> ApiResponse.success(new ImageJob("dashscope-sync", "SUCCEEDED", request.prompt(), imageUrl, Instant.now())))
+                .map(imageUrl -> ApiResponse.success(new ImageJob("dashscope-sync", "SUCCEEDED", request.prompt(), imageUrl, Instant.now(), currentUser.userId())))
                 .orElseGet(() -> ApiResponse.failure("文生图调用失败，请检查 DASHSCOPE_API_KEY、QWEN_IMAGE_MODEL 或模型权限。"));
     }
 }
@@ -40,7 +43,10 @@ class ImageController {
 record ImageRequest(String prompt, String style, int width, int height) {
 }
 
-record ImageJob(String jobId, String status, String prompt, String imageUrl, Instant createTime) {
+record ImageJob(String jobId, String status, String prompt, String imageUrl, Instant createTime, String userId) {
+    ImageJob(String jobId, String status, String prompt, String imageUrl, Instant createTime) {
+        this(jobId, status, prompt, imageUrl, createTime, "");
+    }
 }
 
 class ImageModelClient {

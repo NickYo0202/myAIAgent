@@ -9,6 +9,7 @@
 - `chat-service`: 会话管理、上下文拼接、真实 SSE 流式聊天
 - `rag-service`: 文档导入、切片、RRF 混合召回、BGE rerank 精排与知识库问答
 - `agent-service`: Java 到 Python Agent 的代理服务
+- `prompt-service`: Prompt 模板管理、渲染与调用日志
 - `image-service`: 文生图任务队列入口
 - `model-service`: 模型列表与场景路由
 - `python-agent`: FastAPI Agent 服务，含 Plan & Execute/ReAct 和工具调用
@@ -96,6 +97,7 @@ export RAG_RERANK_CANDIDATE_TOP_N=40
 - Chat Service: `http://localhost:8082`
 - RAG Service: `http://localhost:8083`
 - Agent Service: `http://localhost:8085`
+- Prompt Service: `http://localhost:8089`
 - Image Service: `http://localhost:8086`
 - Model Service: `http://localhost:8087`
 - Python Agent: `http://localhost:8100`

@@ -63,6 +63,7 @@
 | `chat-service` | 对话、RAG 接入、长期记忆接入、按 JWT 用户隔离会话 |
 | `rag-service` | 知识库导入、切片、检索、回答、评测，按 JWT 用户隔离数据 |
 | `agent-service` | Function Calling API、流式 Agent 代理、工具调用历史 |
+| `prompt-service` | Prompt 模板管理、渲染与调用日志，按 JWT 用户隔离 |
 | `model-service` | 模型列表与场景路由 |
 | `image-service` | 文生图接口 |
 | `python-agent` | Python Agent 执行器、Tool Registry、工具执行 |

@@ -79,9 +79,20 @@
    - No matches
 
 4. `rg "\"userId\"|userId" docs/api-examples.http -n`
-   - No matches
+   - Matches found only in admin placeholder usage such as `@adminUserId` and `/api/admin/agents/users/{{adminUserId}}/runs`; no public Java business API request-body `userId`
 
 ## Risks / Concerns
 
 - `docs/schema.sql` is intentionally a concise schema snapshot, not a full migration history. It matches the current mapper/initializer shapes in the inspected codebase.
 - `legacy-user` defaults remain documented because the current code still uses them for compatibility during schema evolution; they are explicitly documented as non-authoritative for runtime auth.
+
+## Review Fixes
+
+- `rg "\"userId\"|userId" docs/api-examples.http -n`
+  - Result: admin placeholder matches only; no public Java business API request-body `userId`
+- `docs/schema.sql`
+  - Updated `user_account` and `user_session` time columns to `TIMESTAMP` to match `AuthSchemaInitializer`
+- `README.md`
+  - Added `prompt-service` to the module list and port list
+- `docs/project_report.md`
+  - Added `prompt-service` to the backend module table

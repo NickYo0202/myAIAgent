@@ -10,8 +10,8 @@ CREATE TABLE user_account (
   display_name VARCHAR(128) NOT NULL,
   role VARCHAR(32) NOT NULL,
   status VARCHAR(32) NOT NULL,
-  create_time DATETIME NOT NULL,
-  update_time DATETIME NOT NULL
+  create_time TIMESTAMP NOT NULL,
+  update_time TIMESTAMP NOT NULL
 );
 
 CREATE TABLE user_session (
@@ -20,10 +20,10 @@ CREATE TABLE user_session (
   user_id VARCHAR(128) NOT NULL,
   refresh_token_hash VARCHAR(128) NOT NULL UNIQUE,
   status VARCHAR(32) NOT NULL,
-  expires_at DATETIME NOT NULL,
-  create_time DATETIME NOT NULL,
-  update_time DATETIME NOT NULL,
-  revoked_at DATETIME,
+  expires_at TIMESTAMP NOT NULL,
+  create_time TIMESTAMP NOT NULL,
+  update_time TIMESTAMP NOT NULL,
+  revoked_at TIMESTAMP,
   INDEX idx_user_session_user_id(user_id),
   INDEX idx_user_session_status(status)
 );

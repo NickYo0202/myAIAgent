@@ -28,6 +28,8 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class LongTermMemoryServiceAsyncTest {
+    private static final String TEST_USER_ID = "user-1";
+
     @Test
     void regularLongTermSignalSubmitsAsyncTask() {
         RecordingExecutor executor = new RecordingExecutor();
@@ -124,7 +126,7 @@ class LongTermMemoryServiceAsyncTest {
     }
 
     private ChatSession session() {
-        return new ChatSession("s-1", "title", "summary", Instant.now(), Instant.now(), new ArrayList<>());
+        return new ChatSession("s-1", "title", "summary", Instant.now(), Instant.now(), new ArrayList<>(), TEST_USER_ID);
     }
 
     private static final class RecordingExecutor implements Executor {

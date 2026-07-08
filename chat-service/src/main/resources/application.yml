@@ -61,7 +61,6 @@ agent:
       cancel-ttl-seconds: ${AGENT_REDIS_STREAM_CANCEL_TTL_SECONDS:1800}
   memory:
     enabled: ${AGENT_MEMORY_ENABLED:true}
-    default-user-id: ${AGENT_MEMORY_DEFAULT_USER_ID:dev-user}
     default-scope-type: ${AGENT_MEMORY_DEFAULT_SCOPE_TYPE:USER}
     default-scope-id: ${AGENT_MEMORY_DEFAULT_SCOPE_ID:default}
     top-k: ${AGENT_MEMORY_TOP_K:5}

@@ -291,7 +291,7 @@ public class LongTermMemoryService {
     }
 
     public void captureAfterChat(ChatSession session, String userMessageId, String userContent, String assistantAnswer) {
-        captureAfterChat(session, userMessageId, userContent, assistantAnswer, properties.defaultUserId());
+        captureAfterChat(session, userMessageId, userContent, assistantAnswer, session == null ? null : session.userId());
     }
 
     public void captureAfterChat(ChatSession session, String userMessageId, String userContent, String assistantAnswer, String userId) {
@@ -492,7 +492,10 @@ public class LongTermMemoryService {
     }
 
     private String resolveUserId(String userId) {
-        return userId == null || userId.isBlank() ? properties.defaultUserId() : userId.trim();
+        if (userId == null || userId.isBlank()) {
+            throw new IllegalArgumentException("用户身份不能为空");
+        }
+        return userId.trim();
     }
 
     private int estimateTokens(String text) {

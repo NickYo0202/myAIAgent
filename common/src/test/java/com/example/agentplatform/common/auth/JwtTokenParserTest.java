@@ -58,6 +58,15 @@ class JwtTokenParserTest {
     }
 
     @Test
+    void rejectsNonCanonicalSignatureEncoding() throws Exception {
+        String token = signedJwt("user-1", "alice", "USER", Instant.now().plusSeconds(300));
+
+        assertThatThrownBy(() -> parser.parseBearerToken("Bearer " + tamperSignatureWithEquivalentBase64UrlBits(token)))
+                .isInstanceOf(JwtAuthenticationException.class)
+                .hasMessage("invalid access token");
+    }
+
+    @Test
     void roleParserSupportsKnownAndFutureRoles() {
         assertThat(UserRole.from("admin")).isEqualTo(UserRole.ADMIN);
         assertThat(UserRole.from("USER")).isEqualTo(UserRole.USER);
@@ -88,5 +97,24 @@ class JwtTokenParserTest {
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
         return mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String tamperSignatureWithEquivalentBase64UrlBits(String token) {
+        String[] segments = token.split("\\.");
+        assertThat(segments).hasSize(3);
+        String signature = segments[2];
+        int lastIndex = base64UrlIndex(signature.charAt(signature.length() - 1));
+        int tamperedIndex = (lastIndex & ~0b11) | ((lastIndex + 1) & 0b11);
+        char tamperedChar = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                .charAt(tamperedIndex);
+        assertThat(tamperedChar).isNotEqualTo(signature.charAt(signature.length() - 1));
+        segments[2] = signature.substring(0, signature.length() - 1) + tamperedChar;
+        return String.join(".", segments);
+    }
+
+    private int base64UrlIndex(char value) {
+        int index = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".indexOf(value);
+        assertThat(index).isGreaterThanOrEqualTo(0);
+        return index;
     }
 }

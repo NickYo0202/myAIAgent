@@ -193,8 +193,7 @@ class AuthServiceIntegrationTest {
     void tamperedAccessTokenReturnsUnauthorized() throws Exception {
         register("alice", "Password123!", "Alice");
         String accessToken = loginAndReadTokens("alice", "Password123!").accessToken();
-        String tampered = accessToken.substring(0, accessToken.length() - 1)
-                + (accessToken.endsWith("a") ? "b" : "a");
+        String tampered = tamperSignatureWithEquivalentBase64UrlBits(accessToken);
 
         mockMvc.perform(get("/api/auth/me")
                         .header("Authorization", "Bearer " + tampered))
@@ -493,6 +492,25 @@ class AuthServiceIntegrationTest {
         String signature = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(mac.doFinal(signedData.getBytes(StandardCharsets.UTF_8)));
         return signedData + "." + signature;
+    }
+
+    private String tamperSignatureWithEquivalentBase64UrlBits(String token) {
+        String[] segments = token.split("\\.");
+        assertThat(segments).hasSize(3);
+        String signature = segments[2];
+        int lastIndex = base64UrlIndex(signature.charAt(signature.length() - 1));
+        int tamperedIndex = (lastIndex & ~0b11) | ((lastIndex + 1) & 0b11);
+        char tamperedChar = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                .charAt(tamperedIndex);
+        assertThat(tamperedChar).isNotEqualTo(signature.charAt(signature.length() - 1));
+        segments[2] = signature.substring(0, signature.length() - 1) + tamperedChar;
+        return String.join(".", segments);
+    }
+
+    private int base64UrlIndex(char value) {
+        int index = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".indexOf(value);
+        assertThat(index).isGreaterThanOrEqualTo(0);
+        return index;
     }
 
     private record Tokens(String accessToken, String refreshToken) {

@@ -52,12 +52,7 @@ public class JwtTokenParser {
 
         String signedData = segments[0] + "." + segments[1];
         byte[] expectedSignature = hmacSha256(signedData);
-        byte[] providedSignature;
-        try {
-            providedSignature = Base64.getUrlDecoder().decode(segments[2]);
-        } catch (IllegalArgumentException exception) {
-            throw unauthorized("invalid access token");
-        }
+        byte[] providedSignature = decodeCanonicalSignature(segments[2]);
         if (!MessageDigest.isEqual(expectedSignature, providedSignature)) {
             throw unauthorized("invalid access token");
         }
@@ -83,6 +78,21 @@ public class JwtTokenParser {
         try {
             return objectMapper.readTree(Base64.getUrlDecoder().decode(segment));
         } catch (Exception exception) {
+            throw unauthorized("invalid access token");
+        }
+    }
+
+    private byte[] decodeCanonicalSignature(String signatureSegment) {
+        try {
+            byte[] decoded = Base64.getUrlDecoder().decode(signatureSegment);
+            String canonical = Base64.getUrlEncoder().withoutPadding().encodeToString(decoded);
+            if (!canonical.equals(signatureSegment)) {
+                throw unauthorized("invalid access token");
+            }
+            return decoded;
+        } catch (JwtAuthenticationException exception) {
+            throw exception;
+        } catch (IllegalArgumentException exception) {
             throw unauthorized("invalid access token");
         }
     }

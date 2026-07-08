@@ -54,12 +54,7 @@ class AccessTokenService {
         }
         String signedData = segments[0] + "." + segments[1];
         byte[] actualSignature = hmacSha256Bytes(signedData);
-        byte[] providedSignature;
-        try {
-            providedSignature = Base64.getUrlDecoder().decode(segments[2]);
-        } catch (Exception exception) {
-            throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid access token");
-        }
+        byte[] providedSignature = decodeCanonicalSignature(segments[2]);
         if (!MessageDigest.isEqual(actualSignature, providedSignature)) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid access token");
         }
@@ -94,6 +89,21 @@ class AccessTokenService {
     private JsonNode decodeJsonSegment(String segment) {
         try {
             return objectMapper.readTree(Base64.getUrlDecoder().decode(segment));
+        } catch (Exception exception) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid access token");
+        }
+    }
+
+    private byte[] decodeCanonicalSignature(String signatureSegment) {
+        try {
+            byte[] decoded = Base64.getUrlDecoder().decode(signatureSegment);
+            String canonical = Base64.getUrlEncoder().withoutPadding().encodeToString(decoded);
+            if (!canonical.equals(signatureSegment)) {
+                throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid access token");
+            }
+            return decoded;
+        } catch (ApiException exception) {
+            throw exception;
         } catch (Exception exception) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid access token");
         }

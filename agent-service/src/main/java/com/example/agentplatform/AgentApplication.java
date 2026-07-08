@@ -238,15 +238,6 @@ class AgentController {
         return ApiResponse.success(repository.listByUser(currentUser(exchange).userId()));
     }
 
-    @GetMapping("/users/{userId}/runs")
-    ApiResponse<List<AgentToolCallRun>> userRuns(@PathVariable String userId, ServerWebExchange exchange) {
-        CurrentUser currentUser = currentUser(exchange);
-        if (!currentUser.isAdmin()) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
-        }
-        return ApiResponse.success(repository.listByUser(userId));
-    }
-
     @PostMapping("/stream/{runId}/cancel")
     Mono<ApiResponse<Map<String, Object>>> cancel(@PathVariable String runId, ServerWebExchange exchange) {
         assertRunOwner(runId, currentUser(exchange));
@@ -482,12 +473,12 @@ class AgentAdminController {
     }
 
     @GetMapping("/users/{userId}/runs")
-    ApiResponse<List<AgentToolCallRun>> userRuns(@PathVariable String userId) {
+    ApiResponse<List<AgentToolCallRun>> userRuns(@PathVariable("userId") String userId) {
         return ApiResponse.success(repository.listByUser(userId));
     }
 
     @GetMapping("/runs/{runId}")
-    ApiResponse<AgentRunHistory> run(@PathVariable String runId) {
+    ApiResponse<AgentRunHistory> run(@PathVariable("runId") String runId) {
         try {
             return ApiResponse.success(repository.history(runId));
         } catch (IllegalArgumentException exception) {

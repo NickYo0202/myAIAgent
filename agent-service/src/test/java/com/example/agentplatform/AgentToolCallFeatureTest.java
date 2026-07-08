@@ -7,14 +7,18 @@ import java.util.Map;
 import java.util.Iterator;
 
 import com.example.agentplatform.common.auth.CurrentUser;
+import com.example.agentplatform.common.auth.JwtAuthProperties;
+import com.example.agentplatform.common.auth.JwtTokenParser;
 import com.example.agentplatform.common.auth.UserRole;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.reactive.function.client.ClientResponse;
@@ -23,6 +27,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
 class AgentToolCallFeatureTest {
+    private static final String JWT_SECRET = "test-secret-1234567890-test-secret-1234567890";
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Test
@@ -193,7 +198,7 @@ class AgentToolCallFeatureTest {
     }
 
     @Test
-    void oldUserRunsEndpointRequiresAdmin() {
+    void crossUserRunsRouteIsAdminOnlyAndOrdinaryPathIsUnavailable() {
         newContext().run(context -> {
             AgentToolCallRepository repository = context.getBean(AgentToolCallRepository.class);
             repository.saveRunFromResponse(Map.of(
@@ -207,11 +212,30 @@ class AgentToolCallFeatureTest {
                     "final_answer", "done",
                     "tool_calls", List.of()
             ), "input");
-            AgentController controller = controller(repository, request -> Mono.just(jsonResponse(Map.of())));
+            WebTestClient client = client(repository, request -> Mono.just(jsonResponse(Map.of())));
 
-            assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
-                    () -> controller.userRuns("user-b", exchange("user-a"))).getStatusCode());
-            assertEquals("run-user-path", controller.userRuns("user-b", adminExchange()).data().get(0).runId());
+            client.get()
+                    .uri("/api/agents/users/{userId}/runs", "user-b")
+                    .header("Authorization", "Bearer " + userToken("user-a"))
+                    .exchange()
+                    .expectStatus().isNotFound();
+
+            client.get()
+                    .uri("/api/admin/agents/users/{userId}/runs", "user-b")
+                    .header("Authorization", "Bearer " + userToken("user-a"))
+                    .exchange()
+                    .expectStatus().isForbidden()
+                    .expectBody()
+                    .jsonPath("$.code").isEqualTo(-1);
+
+            client.get()
+                    .uri("/api/admin/agents/users/{userId}/runs", "user-b")
+                    .header("Authorization", "Bearer " + adminToken())
+                    .exchange()
+                    .expectStatus().isOk()
+                    .expectBody()
+                    .jsonPath("$.code").isEqualTo(0)
+                    .jsonPath("$.data[0].runId").isEqualTo("run-user-path");
         });
     }
 
@@ -246,13 +270,27 @@ class AgentToolCallFeatureTest {
                         "spring.datasource.username=sa",
                         "spring.datasource.password=",
                         "spring.datasource.driver-class-name=org.h2.Driver",
-                        "auth.jwt.secret=test-secret-1234567890-test-secret-1234567890"
+                        "auth.jwt.secret=" + JWT_SECRET
                 );
     }
 
     private AgentController controller(AgentToolCallRepository repository, ExchangeFunction exchange) {
         ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redis = new EmptyObjectProvider<>();
         return new AgentController("http://python-agent.test", WebClient.builder().exchangeFunction(exchange), repository, redis);
+    }
+
+    private WebTestClient client(AgentToolCallRepository repository, ExchangeFunction exchange) {
+        JwtAuthProperties properties = new JwtAuthProperties();
+        properties.setSecret(JWT_SECRET);
+        return WebTestClient.bindToController(
+                        controller(repository, exchange),
+                        new AgentAdminController(repository)
+                )
+                .webFilter(new AgentAuthWebFilter(new JwtTokenParser(objectMapper, properties), objectMapper))
+                .controllerAdvice(new AgentApiExceptionHandler())
+                .configureClient()
+                .defaultHeader("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                .build();
     }
 
     private ServerWebExchange exchange(String userId) {
@@ -265,6 +303,38 @@ class AgentToolCallFeatureTest {
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/admin/agents").build());
         AgentCurrentUserExchange.put(exchange, new CurrentUser("admin-1", "admin", UserRole.ADMIN));
         return exchange;
+    }
+
+    private String userToken(String userId) {
+        return token(userId, userId, "USER");
+    }
+
+    private String adminToken() {
+        return token("admin-1", "admin", "ADMIN");
+    }
+
+    private String token(String userId, String username, String role) {
+        try {
+            String header = objectMapper.writeValueAsString(Map.of("alg", "HS256", "typ", "JWT"));
+            String payload = objectMapper.writeValueAsString(Map.of(
+                    "sub", userId,
+                    "username", username,
+                    "role", role,
+                    "jti", "jti-" + userId,
+                    "iat", java.time.Instant.now().getEpochSecond(),
+                    "exp", java.time.Instant.now().plusSeconds(600).getEpochSecond()
+            ));
+            String unsigned = base64Url(header) + "." + base64Url(payload);
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(JWT_SECRET.getBytes(java.nio.charset.StandardCharsets.UTF_8), "HmacSHA256"));
+            return unsigned + "." + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(unsigned.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (Exception exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    private String base64Url(String value) {
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private ClientResponse jsonResponse(Map<String, Object> body) {

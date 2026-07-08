@@ -454,6 +454,7 @@ async function runAgent(content) {
   const controller = new AbortController();
   const assistant = addMessage("assistant", "");
   let answer = "";
+  let finalAnswerReceived = false;
   let lastEventId = null;
   let elapsedMs = 0;
   const toolLines = [];

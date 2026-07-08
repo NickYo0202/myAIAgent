@@ -1,3 +1,8 @@
+-- Runtime auth note:
+-- Business services write user ownership from JWT CurrentUser.
+-- Defaults like 'legacy-user' only keep old rows/schema migrations compatible;
+-- they are not an auth fallback and should not be treated as a trusted runtime identity.
+
 CREATE TABLE user_account (
   user_id VARCHAR(128) PRIMARY KEY,
   username VARCHAR(64) NOT NULL UNIQUE,
@@ -26,29 +31,25 @@ CREATE TABLE user_session (
 CREATE TABLE chat_session (
   id VARCHAR(64) PRIMARY KEY,
   user_id VARCHAR(128),
-  title VARCHAR(255),
-  create_time DATETIME NOT NULL
+  title VARCHAR(255) NOT NULL,
+  summary TEXT,
+  create_time DATETIME NOT NULL,
+  update_time DATETIME NOT NULL,
+  INDEX idx_chat_session_user_update(user_id, update_time),
+  INDEX idx_chat_session_update(update_time)
 );
 
 CREATE TABLE chat_message (
-  id BIGINT PRIMARY KEY,
+  id VARCHAR(64) PRIMARY KEY,
   session_id VARCHAR(64) NOT NULL,
   role VARCHAR(32) NOT NULL,
-  content TEXT NOT NULL,
-  create_time DATETIME NOT NULL
+  content MEDIUMTEXT NOT NULL,
+  token_count INT DEFAULT 0,
+  summarized BOOLEAN DEFAULT FALSE,
+  metadata JSON,
+  create_time DATETIME NOT NULL,
+  INDEX idx_chat_message_session(session_id, create_time)
 );
-
--- Upgrade: RAG memory, hallucination control, and evaluation
-ALTER TABLE chat_session
-  ADD COLUMN summary TEXT,
-  ADD COLUMN summary_token_count INT DEFAULT 0,
-  ADD COLUMN last_summary_message_id BIGINT,
-  ADD COLUMN update_time DATETIME;
-
-ALTER TABLE chat_message
-  ADD COLUMN token_count INT DEFAULT 0,
-  ADD COLUMN summarized TINYINT DEFAULT 0,
-  ADD COLUMN metadata JSON;
 
 CREATE TABLE rag_document (
   document_id VARCHAR(64) PRIMARY KEY,
@@ -230,4 +231,47 @@ CREATE TABLE rag_eval_run_item (
   error_message TEXT,
   create_time DATETIME,
   INDEX idx_run_id(run_id)
+);
+
+CREATE TABLE prompt_template (
+  id VARCHAR(64) PRIMARY KEY,
+  scene VARCHAR(128) NOT NULL,
+  name VARCHAR(255) NOT NULL,
+  description TEXT,
+  status VARCHAR(32) NOT NULL,
+  active_version_id VARCHAR(64),
+  owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user',
+  visibility VARCHAR(32) NOT NULL DEFAULT 'PRIVATE',
+  create_time DATETIME NOT NULL,
+  update_time DATETIME NOT NULL,
+  INDEX idx_scene(scene),
+  INDEX idx_prompt_owner(owner_user_id, scene, update_time)
+);
+
+CREATE TABLE prompt_template_version (
+  id VARCHAR(64) PRIMARY KEY,
+  template_id VARCHAR(64) NOT NULL,
+  version_no INT NOT NULL,
+  content MEDIUMTEXT NOT NULL,
+  variables JSON,
+  status VARCHAR(32) NOT NULL,
+  create_time DATETIME NOT NULL,
+  INDEX idx_template_id(template_id)
+);
+
+CREATE TABLE prompt_call_log (
+  id VARCHAR(64) PRIMARY KEY,
+  template_id VARCHAR(64),
+  version_id VARCHAR(64),
+  scene VARCHAR(128),
+  owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user',
+  variables_json JSON,
+  rendered_prompt MEDIUMTEXT,
+  caller VARCHAR(128),
+  success BOOLEAN,
+  latency_ms BIGINT,
+  create_time DATETIME NOT NULL,
+  INDEX idx_scene(scene),
+  INDEX idx_template_id(template_id),
+  INDEX idx_prompt_log_owner(owner_user_id, create_time)
 );

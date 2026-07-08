@@ -79,8 +79,6 @@ services:
       QWEN_BASE_URL: ${QWEN_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
       QWEN_MODEL: ${QWEN_MODEL:-qwen3.6-plus}
       RAG_BASE_URL: http://rag-service:8083/api/rag
-    ports:
-      - "8100:8100"
 
   gateway-service:
     build:

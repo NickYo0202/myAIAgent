@@ -62,11 +62,11 @@
 | `auth-service` | 用户注册、登录、JWT、refresh session、当前用户资料 |
 | `chat-service` | 对话、RAG 接入、长期记忆接入、按 JWT 用户隔离会话 |
 | `rag-service` | 知识库导入、切片、检索、回答、评测，按 JWT 用户隔离数据 |
-| `agent-service` | Function Calling API、流式 Agent 代理、工具调用历史 |
+| `agent-service` | 对外 Agent API、JWT 鉴权与审计边界、流式 Agent 代理、工具调用历史 |
 | `prompt-service` | Prompt 模板管理、渲染与调用日志，按 JWT 用户隔离 |
 | `model-service` | 模型列表与场景路由 |
 | `image-service` | 文生图接口 |
-| `python-agent` | Python Agent 执行器、Tool Registry、工具执行 |
+| `python-agent` | Python Agent 内部执行器、Tool Registry、工具执行，仅供 `agent-service` 通过 Docker 内网访问 |
 
 基础设施包括：
 
@@ -77,7 +77,7 @@
 - BGE embedding/rerank 服务
 - Nginx
 
-当前认证边界已经覆盖 Auth、Chat、Memory、Agent、RAG、Prompt、Image、Model 服务入口。除 `/api/auth/register`、`/api/auth/login`、`/api/auth/refresh`、`/api/auth/logout` 外，业务接口默认要求 `Authorization: Bearer <accessToken>`；缺失、非法或过期 token 返回 `401`，普通用户访问 `/api/admin/**` 返回 `403`。业务服务统一以 JWT 解析出的 `CurrentUser` 作为可信用户身份，不信任前端或普通业务请求体中的 `userId`。
+当前认证边界已经覆盖 Auth、Chat、Memory、Agent、RAG、Prompt、Image、Model 服务入口。除 `/api/auth/register`、`/api/auth/login`、`/api/auth/refresh`、`/api/auth/logout` 外，业务接口默认要求 `Authorization: Bearer <accessToken>`；缺失、非法或过期 token 返回 `401`，普通用户访问 `/api/admin/**` 返回 `403`。业务服务统一以 JWT 解析出的 `CurrentUser` 作为可信用户身份，不信任前端或普通业务请求体中的 `userId`。Python Agent 在 Docker Compose 中不再通过宿主机端口或 Nginx 公开暴露，仅作为 `agent-service` 背后的内部执行服务存在。
 
 ### 2.2 对话能力
 

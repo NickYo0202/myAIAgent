@@ -8,11 +8,11 @@
 - `auth-service`: 单租户多用户注册、登录、JWT 与 refresh session
 - `chat-service`: 会话管理、上下文拼接、真实 SSE 流式聊天
 - `rag-service`: 文档导入、切片、RRF 混合召回、BGE rerank 精排与知识库问答
-- `agent-service`: Java 到 Python Agent 的代理服务
+- `agent-service`: Java 对外 Agent API，负责 JWT 鉴权、审计边界以及代理 Python Agent
 - `prompt-service`: Prompt 模板管理、渲染与调用日志
 - `image-service`: 文生图任务队列入口
 - `model-service`: 模型列表与场景路由
-- `python-agent`: FastAPI Agent 服务，含 Plan & Execute/ReAct 和工具调用
+- `python-agent`: FastAPI 内部执行服务，供 `agent-service` 通过 Docker 内网调用 Plan & Execute/ReAct 与工具执行
 - `frontend`: 静态演示控制台
 - `docker`: 本地 Docker Compose 与 Nginx 配置
 
@@ -27,7 +27,7 @@
 
 ## 本地启动
 
-Python Agent:
+Python Agent（仅本地直连调试；Docker 部署下对外入口仍是 `agent-service`）:
 
 ```bash
 cd python-agent
@@ -56,7 +56,7 @@ cd docker
 docker compose up --build
 ```
 
-默认命令会启动完整平台应用、Python Agent、MySQL、Redis、MinIO、Milvus、同时承载 embedding 与 rerank 的 BGE 服务、Nginx。聊天服务优先调用 DeepSeek，DeepSeek 请求失败时自动降级到 Qwen。启动前请配置 JWT 与模型 Key：
+默认命令会启动完整平台应用、Python Agent、MySQL、Redis、MinIO、Milvus、同时承载 embedding 与 rerank 的 BGE 服务、Nginx。Docker Compose 中的 Python Agent 仅暴露在 Compose 内部网络，由 `agent-service` 通过 `http://python-agent:8100` 调用；外部统一通过 Java `agent-service` 的鉴权入口访问。聊天服务优先调用 DeepSeek，DeepSeek 请求失败时自动降级到 Qwen。启动前请配置 JWT 与模型 Key：
 
 ```bash
 export AUTH_JWT_SECRET=本地开发用长随机字符串
@@ -100,9 +100,9 @@ export RAG_RERANK_CANDIDATE_TOP_N=40
 - Prompt Service: `http://localhost:8089`
 - Image Service: `http://localhost:8086`
 - Model Service: `http://localhost:8087`
-- Python Agent: `http://localhost:8100`
+- Python Agent: Docker Compose 下不对宿主机暴露端口，仅供 `agent-service` 通过 `http://python-agent:8100` 访问
 
-通过 Nginx 统一入口访问 API 时，直接使用 `http://localhost:8080/api/...`。
+通过 Nginx 统一入口访问 API 时，直接使用 `http://localhost:8080/api/...`。Nginx 不再提供直通 Python Agent 的公开路由。
 
 ## 认证与用户隔离
 

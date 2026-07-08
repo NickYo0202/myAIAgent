@@ -662,7 +662,7 @@ logoutButton.addEventListener("click", async () => {
       await requestJson("/api/auth/logout", {
         method: "POST",
         body: JSON.stringify({refreshToken}),
-      }, {retryOnUnauthorized: false});
+      });
     }
   } catch (error) {
     setAuthFeedback(`退出时接口返回异常：${error.message}`, "error");

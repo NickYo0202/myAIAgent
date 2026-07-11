@@ -1,17 +1,18 @@
 # 企业级 AI Agent 平台
 
-本项目是一个本地可一键启动的企业级 AI Agent 平台原型，覆盖 AI 对话、知识库 RAG、长期记忆、Agent 工具调用、文生图、多模型调用、认证与网关模块。当前重点能力是基于 MySQL + Milvus + BGE + 本地 BM25 的持久化 RAG、RAG Evaluation Center，以及 MySQL + Milvus 的 Memory 2.0。工作流功能当前不做，相关后端模块已移除。
+本项目是一个本地可一键启动的企业级 AI Agent 平台第一版，覆盖 AI 对话、知识库 RAG、长期记忆、Agent 工具调用、文生图、多模型调用、认证与网关模块。当前已落地单租户多用户体系与 JWT 鉴权，业务入口按用户隔离；多租户、团队共享和更复杂权限模型仍明确不在这一版范围内。当前重点能力是基于 MySQL + Milvus + BGE + 本地 BM25 的持久化 RAG、RAG Evaluation Center，以及 MySQL + Milvus 的 Memory 2.0。工作流功能当前不做，相关后端模块已移除。
 
 ## 目录
 
 - `gateway-service`: API 网关健康检查入口
-- `auth-service`: 登录与用户信息演示接口
+- `auth-service`: 单租户多用户注册、登录、JWT 与 refresh session
 - `chat-service`: 会话管理、上下文拼接、真实 SSE 流式聊天
 - `rag-service`: 文档导入、切片、RRF 混合召回、BGE rerank 精排与知识库问答
-- `agent-service`: Java 到 Python Agent 的代理服务
+- `agent-service`: Java 对外 Agent API，负责 JWT 鉴权、审计边界以及代理 Python Agent
+- `prompt-service`: Prompt 模板管理、渲染与调用日志
 - `image-service`: 文生图任务队列入口
 - `model-service`: 模型列表与场景路由
-- `python-agent`: FastAPI Agent 服务，含 Plan & Execute/ReAct 和工具调用
+- `python-agent`: FastAPI 内部执行服务，供 `agent-service` 通过 Docker 内网调用 Plan & Execute/ReAct 与工具执行
 - `frontend`: 静态演示控制台
 - `docker`: 本地 Docker Compose 与 Nginx 配置
 
@@ -26,7 +27,7 @@
 
 ## 本地启动
 
-Python Agent:
+Python Agent（仅本地直连调试；Docker 部署下对外入口仍是 `agent-service`）:
 
 ```bash
 cd python-agent
@@ -39,6 +40,11 @@ uvicorn app.main:app --reload --port 8100
 Java 服务示例:
 
 ```bash
+export AUTH_JWT_SECRET=本地开发用长随机字符串
+# 可选，默认分别为 PT2H / P30D
+export AUTH_JWT_ACCESS_TOKEN_TTL=PT2H
+export AUTH_JWT_REFRESH_TOKEN_TTL=P30D
+
 mvn -pl chat-service -am spring-boot:run
 mvn -pl agent-service -am spring-boot:run -Dspring-boot.run.arguments=--server.port=8085
 ```
@@ -50,9 +56,10 @@ cd docker
 docker compose up --build
 ```
 
-默认命令会启动完整平台应用、Python Agent、MySQL、Redis、MinIO、Milvus、同时承载 embedding 与 rerank 的 BGE 服务、Nginx。聊天服务优先调用 DeepSeek，DeepSeek 请求失败时自动降级到 Qwen。启动前请配置模型 Key：
+默认命令会启动完整平台应用、Python Agent、MySQL、Redis、MinIO、Milvus、同时承载 embedding 与 rerank 的 BGE 服务、Nginx。Docker Compose 中的 Python Agent 仅暴露在 Compose 内部网络，由 `agent-service` 通过 `http://python-agent:8100` 调用；外部统一通过 Java `agent-service` 的鉴权入口访问。聊天服务优先调用 DeepSeek，DeepSeek 请求失败时自动降级到 Qwen。启动前请配置 JWT 与模型 Key：
 
 ```bash
+export AUTH_JWT_SECRET=本地开发用长随机字符串
 export DEEPSEEK_API_KEY=你的_deepseek_key
 export DEEPSEEK_BASE_URL=https://api.deepseek.com
 export DEEPSEEK_MODEL=deepseek-chat
@@ -90,11 +97,33 @@ export RAG_RERANK_CANDIDATE_TOP_N=40
 - Chat Service: `http://localhost:8082`
 - RAG Service: `http://localhost:8083`
 - Agent Service: `http://localhost:8085`
+- Prompt Service: `http://localhost:8089`
 - Image Service: `http://localhost:8086`
 - Model Service: `http://localhost:8087`
-- Python Agent: `http://localhost:8100`
+- Python Agent: Docker Compose 下不对宿主机暴露端口，仅供 `agent-service` 通过 `http://python-agent:8100` 访问
 
-通过 Nginx 统一入口访问 API 时，直接使用 `http://localhost:8080/api/...`。
+通过 Nginx 统一入口访问 API 时，直接使用 `http://localhost:8080/api/...`。Nginx 不再提供直通 Python Agent 的公开路由。
+
+## 认证与用户隔离
+
+当前分支已经完成第一版单租户多用户认证体系：
+
+- 注册/登录入口：`POST /api/auth/register`、`POST /api/auth/login`
+- Token 续期与退出：`POST /api/auth/refresh`、`POST /api/auth/logout`
+- 当前用户与资料维护：`GET /api/auth/me`、`PUT /api/users/me`、`PUT /api/users/me/password`
+
+本地启动要求：
+
+- 所有需要解析 JWT 的 Java 服务都必须配置 `AUTH_JWT_SECRET`
+- `AUTH_JWT_ACCESS_TOKEN_TTL`、`AUTH_JWT_REFRESH_TOKEN_TTL` 为可选配置，默认分别为 `PT2H`、`P30D`
+- 前端登录页和认证 API 都可以完成注册/登录，再将返回的 `accessToken` / `refreshToken` 用于后续调用
+
+API 鉴权行为：
+
+- 受保护的业务接口 `/api/**` 请求需要携带 `Authorization: Bearer <accessToken>`
+- 缺失、非法或过期 access token 会返回 `401`
+- 非管理员访问 `/api/admin/**` 会返回 `403`
+- 各业务服务以 JWT 解析出的 `CurrentUser` 作为用户身份来源；前端和请求体中的 `userId` 不作为可信身份依据
 
 聊天流式输出使用模型原生 streaming：`POST /api/chat/stream` 会返回 `meta/token/metrics/error/done` SSE 事件。SSE replay buffer 使用 Redis Stream 保存短期事件，默认 TTL 30 分钟；客户端断线后可携带 `streamId + lastEventId` 重新请求补发缺失事件。Redis 不可用时，单实例会回退到进程内短期 buffer。
 
@@ -116,4 +145,4 @@ export RAG_RERANK_CANDIDATE_TOP_N=40
 - 将 `chat-service` 的 DeepSeek/Qwen 调用增强为可观测、可重试、可计费的模型网关
 - 将 `rag-service` 的 reranker 调用增强为更完整的可观测、限流和熔断能力
 - 将 `python-agent` 的启发式规划替换为 LangGraph 状态图
-- 将 `auth-service` 演示 token 替换为 JWT + RBAC
+- 补充管理员控制台、审计视图、配额治理和 SSO/OIDC

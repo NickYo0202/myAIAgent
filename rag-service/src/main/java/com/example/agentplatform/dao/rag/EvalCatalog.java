@@ -21,6 +21,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class EvalCatalog {
+    private static final String LEGACY_USER = "legacy-user";
     private final RagMysql mysql;
     private final Map<String, RagEvalDataset> memoryDatasets = new ConcurrentHashMap<>();
     private final Map<String, List<RagEvalQuestion>> memoryQuestions = new ConcurrentHashMap<>();
@@ -36,11 +37,15 @@ public class EvalCatalog {
     }
 
     public RagEvalDataset createDataset(String kbId, String name, String description, List<RagEvalQuestion> questions) {
+        return createDataset(LEGACY_USER, kbId, name, description, questions);
+    }
+
+    public RagEvalDataset createDataset(String ownerUserId, String kbId, String name, String description, List<RagEvalQuestion> questions) {
         List<RagEvalQuestion> safeQuestions = questions == null ? List.of() : questions.stream().map(this::withQuestionId).toList();
         if (mysql.enabled()) {
-            return mysql.createDataset(kbId, name, description, safeQuestions);
+            return mysql.createDataset(ownerUserId, kbId, name, description, safeQuestions);
         }
-        RagEvalDataset dataset = new RagEvalDataset(UUID.randomUUID().toString(), kbId, name, description, Instant.now(), safeQuestions.size());
+        RagEvalDataset dataset = new RagEvalDataset(UUID.randomUUID().toString(), kbId, name, description, Instant.now(), safeQuestions.size(), ownerUserId);
         memoryDatasets.put(dataset.datasetId(), dataset);
         memoryQuestions.put(dataset.datasetId(), List.copyOf(safeQuestions));
         return dataset;
@@ -55,15 +60,30 @@ public class EvalCatalog {
                 .toList();
     }
 
+    public List<RagEvalDataset> datasets(String ownerUserId) {
+        return datasets().stream()
+                .filter(dataset -> owns(ownerUserId, dataset.ownerUserId()))
+                .toList();
+    }
+
     public List<RagEvalQuestion> questions(String datasetId) {
         return mysql.enabled() ? mysql.questions(datasetId) : memoryQuestions.getOrDefault(datasetId, List.of());
     }
 
+    public List<RagEvalQuestion> questions(String ownerUserId, String datasetId) {
+        ensureDatasetExists(ownerUserId, datasetId);
+        return questions(datasetId);
+    }
+
     public RagEvalQuestion addQuestion(String datasetId, RagEvalQuestion question) {
+        return addQuestion(LEGACY_USER, datasetId, question);
+    }
+
+    public RagEvalQuestion addQuestion(String ownerUserId, String datasetId, RagEvalQuestion question) {
         if (mysql.enabled()) {
-            return mysql.addQuestion(datasetId, question);
+            return mysql.addQuestion(ownerUserId, datasetId, question);
         }
-        ensureMemoryDatasetExists(datasetId);
+        ensureDatasetExists(ownerUserId, datasetId);
         RagEvalQuestion saved = withQuestionId(question);
         List<RagEvalQuestion> existing = new ArrayList<>(memoryQuestions.getOrDefault(datasetId, List.of()));
         existing.add(saved);
@@ -73,10 +93,14 @@ public class EvalCatalog {
     }
 
     public RagEvalQuestion updateQuestion(String datasetId, String questionId, RagEvalQuestion question) {
+        return updateQuestion(LEGACY_USER, datasetId, questionId, question);
+    }
+
+    public RagEvalQuestion updateQuestion(String ownerUserId, String datasetId, String questionId, RagEvalQuestion question) {
         if (mysql.enabled()) {
-            return mysql.updateQuestion(datasetId, questionId, question);
+            return mysql.updateQuestion(ownerUserId, datasetId, questionId, question);
         }
-        ensureMemoryDatasetExists(datasetId);
+        ensureDatasetExists(ownerUserId, datasetId);
         List<RagEvalQuestion> existing = new ArrayList<>(memoryQuestions.getOrDefault(datasetId, List.of()));
         for (int i = 0; i < existing.size(); i++) {
             if (questionId.equals(existing.get(i).questionId())) {
@@ -90,11 +114,15 @@ public class EvalCatalog {
     }
 
     public void deleteQuestion(String datasetId, String questionId) {
+        deleteQuestion(LEGACY_USER, datasetId, questionId);
+    }
+
+    public void deleteQuestion(String ownerUserId, String datasetId, String questionId) {
         if (mysql.enabled()) {
-            mysql.deleteQuestion(datasetId, questionId);
+            mysql.deleteQuestion(ownerUserId, datasetId, questionId);
             return;
         }
-        ensureMemoryDatasetExists(datasetId);
+        ensureDatasetExists(ownerUserId, datasetId);
         List<RagEvalQuestion> existing = new ArrayList<>(memoryQuestions.getOrDefault(datasetId, List.of()));
         boolean removed = existing.removeIf(question -> questionId.equals(question.questionId()));
         if (!removed) {
@@ -105,11 +133,16 @@ public class EvalCatalog {
     }
 
     public RagEvalRun createRun(String datasetId, String kbId, String name, Map<String, Object> config) {
+        return createRun(LEGACY_USER, datasetId, kbId, name, config);
+    }
+
+    public RagEvalRun createRun(String ownerUserId, String datasetId, String kbId, String name, Map<String, Object> config) {
+        ensureDatasetExists(ownerUserId, datasetId);
         if (mysql.enabled()) {
-            return mysql.createRun(datasetId, kbId, name, config);
+            return mysql.createRun(ownerUserId, datasetId, kbId, name, config);
         }
         Instant now = Instant.now();
-        RagEvalRun run = new RagEvalRun(UUID.randomUUID().toString(), datasetId, kbId, name, "RUNNING", now, now, now, Map.of());
+        RagEvalRun run = new RagEvalRun(UUID.randomUUID().toString(), datasetId, kbId, name, "RUNNING", now, now, now, Map.of(), ownerUserId);
         memoryRuns.put(run.runId(), run);
         memoryRunItems.put(run.runId(), new ArrayList<>());
         return run;
@@ -131,7 +164,8 @@ public class EvalCatalog {
                     existing.createTime(),
                     existing.startTime(),
                     Instant.now(),
-                    metrics(result)
+                    metrics(result),
+                    existing.ownerUserId()
             ));
             memoryRunItems.put(runId, List.copyOf(items == null ? List.of() : items));
         }
@@ -153,7 +187,8 @@ public class EvalCatalog {
                     existing.createTime(),
                     existing.startTime(),
                     Instant.now(),
-                    Map.of("error", errorMessage == null ? "" : errorMessage)
+                    Map.of("error", errorMessage == null ? "" : errorMessage),
+                    existing.ownerUserId()
             ));
         }
     }
@@ -167,17 +202,39 @@ public class EvalCatalog {
                 .toList();
     }
 
+    public List<RagEvalRun> runs(String ownerUserId) {
+        return runs().stream()
+                .filter(run -> owns(ownerUserId, run.ownerUserId()))
+                .toList();
+    }
+
     public Optional<RagEvalRun> run(String runId) {
         return mysql.enabled() ? mysql.run(runId) : Optional.ofNullable(memoryRuns.get(runId));
+    }
+
+    public Optional<RagEvalRun> run(String ownerUserId, String runId) {
+        return run(runId).filter(run -> owns(ownerUserId, run.ownerUserId()));
     }
 
     public List<RagEvalRunItem> runItems(String runId) {
         return mysql.enabled() ? mysql.runItems(runId) : memoryRunItems.getOrDefault(runId, List.of());
     }
 
+    public List<RagEvalRunItem> runItems(String ownerUserId, String runId) {
+        ensureRunExists(ownerUserId, runId);
+        return runItems(runId);
+    }
+
     public RagEvalRunComparison compareRuns(String leftRunId, String rightRunId) {
+        return compareRuns(null, leftRunId, rightRunId);
+    }
+
+    public RagEvalRunComparison compareRuns(String ownerUserId, String leftRunId, String rightRunId) {
         RagEvalRun left = run(leftRunId).orElseThrow(() -> new IllegalArgumentException("左侧评测运行不存在。"));
         RagEvalRun right = run(rightRunId).orElseThrow(() -> new IllegalArgumentException("右侧评测运行不存在。"));
+        if (ownerUserId != null && (!owns(ownerUserId, left.ownerUserId()) || !owns(ownerUserId, right.ownerUserId()))) {
+            throw new IllegalArgumentException("评测运行不存在。");
+        }
         if (!"COMPLETED".equals(left.status()) || !"COMPLETED".equals(right.status())) {
             throw new IllegalArgumentException("只能对比已完成的评测运行。");
         }
@@ -202,9 +259,14 @@ public class EvalCatalog {
     }
 
     public RagEvalTrend trends(String datasetId, int limit) {
+        return trends(null, datasetId, limit);
+    }
+
+    public RagEvalTrend trends(String ownerUserId, String datasetId, int limit) {
         int safeLimit = Math.max(1, Math.min(limit > 0 ? limit : 20, 100));
         List<RagEvalTrend.RagEvalTrendPoint> points = runs().stream()
                 .filter(run -> "COMPLETED".equals(run.status()))
+                .filter(run -> ownerUserId == null || owns(ownerUserId, run.ownerUserId()))
                 .filter(run -> datasetId == null || datasetId.isBlank() || datasetId.equals(run.datasetId()))
                 .sorted(Comparator.comparing(RagEvalRun::createTime).reversed())
                 .limit(safeLimit)
@@ -255,7 +317,7 @@ public class EvalCatalog {
     private void refreshMemoryDatasetQuestionCount(String datasetId, int questionCount) {
         RagEvalDataset dataset = memoryDatasets.get(datasetId);
         if (dataset != null) {
-            memoryDatasets.put(datasetId, new RagEvalDataset(dataset.datasetId(), dataset.kbId(), dataset.name(), dataset.description(), dataset.createTime(), questionCount));
+            memoryDatasets.put(datasetId, new RagEvalDataset(dataset.datasetId(), dataset.kbId(), dataset.name(), dataset.description(), dataset.createTime(), questionCount, dataset.ownerUserId()));
         }
     }
 
@@ -267,6 +329,25 @@ public class EvalCatalog {
         if (datasetId == null || datasetId.isBlank() || !memoryDatasets.containsKey(datasetId)) {
             throw new IllegalArgumentException("评测集不存在。");
         }
+    }
+
+    private void ensureDatasetExists(String ownerUserId, String datasetId) {
+        RagEvalDataset dataset = mysql.enabled()
+                ? datasets().stream().filter(candidate -> candidate.datasetId().equals(datasetId)).findFirst().orElse(null)
+                : memoryDatasets.get(datasetId);
+        if (dataset == null || !owns(ownerUserId, dataset.ownerUserId())) {
+            throw new IllegalArgumentException("评测集不存在。");
+        }
+    }
+
+    private void ensureRunExists(String ownerUserId, String runId) {
+        if (run(ownerUserId, runId).isEmpty()) {
+            throw new IllegalArgumentException("评测运行不存在。");
+        }
+    }
+
+    private boolean owns(String ownerUserId, String targetOwnerUserId) {
+        return ownerUserId != null && !ownerUserId.isBlank() && ownerUserId.equals(targetOwnerUserId);
     }
 
     private boolean isMetricDegraded(String metric, double diff) {

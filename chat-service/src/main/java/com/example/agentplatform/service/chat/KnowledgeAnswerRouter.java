@@ -42,10 +42,14 @@ public class KnowledgeAnswerRouter {
     }
 
     public KnowledgeAnswerResult answerDetailed(String originalQuestion, String rewrittenQuery, String summary, List<ChatMessage> recentMessages, String memoryContext) {
+        return answerDetailed(originalQuestion, rewrittenQuery, summary, recentMessages, memoryContext, null);
+    }
+
+    public KnowledgeAnswerResult answerDetailed(String originalQuestion, String rewrittenQuery, String summary, List<ChatMessage> recentMessages, String memoryContext, String authorizationHeader) {
         if (originalQuestion == null || originalQuestion.isBlank()) {
             return new KnowledgeAnswerResult(UNKNOWN_ANSWER, false);
         }
-        Optional<String> knowledgeAnswer = queryKnowledgeBase(originalQuestion, rewrittenQuery, summary, recentMessages);
+        Optional<String> knowledgeAnswer = queryKnowledgeBase(originalQuestion, rewrittenQuery, summary, recentMessages, authorizationHeader);
         if (knowledgeAnswer.isPresent()) {
             return new KnowledgeAnswerResult(knowledgeAnswer.get(), true);
         }
@@ -71,15 +75,18 @@ public class KnowledgeAnswerRouter {
         return prompt.toString();
     }
 
-    private Optional<String> queryKnowledgeBase(String originalQuestion, String rewrittenQuery, String summary, List<ChatMessage> recentMessages) {
+    private Optional<String> queryKnowledgeBase(String originalQuestion, String rewrittenQuery, String summary, List<ChatMessage> recentMessages, String authorizationHeader) {
         Map<String, Object> body = Map.of("question", rewrittenQuery == null || rewrittenQuery.isBlank() ? originalQuestion : rewrittenQuery, "topK", 5);
         try {
-            HttpRequest request = HttpRequest.newBuilder()
+            HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
                     .uri(URI.create(normalizeBaseUrl(ragBaseUrl) + "/query"))
                     .timeout(Duration.ofSeconds(90))
                     .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
-                    .build();
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)));
+            if (authorizationHeader != null && !authorizationHeader.isBlank()) {
+                requestBuilder.header("Authorization", authorizationHeader);
+            }
+            HttpRequest request = requestBuilder.build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 return Optional.empty();

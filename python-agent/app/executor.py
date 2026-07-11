@@ -94,7 +94,7 @@ class AgentExecutor:
             return {"final_answer": first.get("content") or self._legacy_answer(user_input, context), "events": events}
 
         for requested in requested_calls:
-            step = self._execute_tool_call(requested)
+            step = self._execute_tool_call(requested, context)
             tool_calls.append(step)
             if emit:
                 events.append({"type": "tool_call_start", "tool_call": self._public_step(step, include_result=False)})
@@ -116,7 +116,7 @@ class AgentExecutor:
         final = self.llm_client.complete(messages, tools)
         return {"final_answer": final.get("content") or self._summarize(user_input, []), "events": events}
 
-    def _execute_tool_call(self, requested: Dict[str, Any]) -> dict:
+    def _execute_tool_call(self, requested: Dict[str, Any], context: Dict[str, Any]) -> dict:
         started = time.monotonic()
         function = requested.get("function") or {}
         name = function.get("name", "")
@@ -129,8 +129,9 @@ class AgentExecutor:
         tool = TOOL_REGISTRY.get(name)
         if not tool:
             return self._failed_step(call_id, name, self._sanitize(arguments), "UNKNOWN_TOOL", f"未知工具：{name}", False, started)
+        execution_arguments = self._execution_arguments(name, arguments, context)
         try:
-            result = tool.call(arguments)
+            result = tool.call(execution_arguments)
             return {
                 "tool_call_id": call_id,
                 "tool_name": name,
@@ -183,7 +184,7 @@ class AgentExecutor:
             tool = TOOL_REGISTRY.get(step.action)
             if not tool:
                 raise ValueError(f"Unknown tool: {step.action}")
-            step.observation = tool.call(step.action_input)
+            step.observation = tool.call(self._execution_arguments(step.action, step.action_input, context))
 
         return {
             "run_id": str(uuid.uuid4()),
@@ -209,6 +210,15 @@ class AgentExecutor:
             steps.append(AgentStep("需要检索企业知识库以获得依据。", "knowledge_search", {"query": user_input}))
 
         return steps
+
+    def _execution_arguments(self, tool_name: str, arguments: Any, context: Dict[str, Any]) -> Any:
+        if tool_name != "knowledge_search" or not isinstance(arguments, dict):
+            return arguments
+        execution_arguments = dict(arguments)
+        auth_token = context.get("authToken") or context.get("auth_token")
+        if auth_token:
+            execution_arguments["auth_token"] = auth_token
+        return execution_arguments
 
     def _extract_city(self, text: str) -> str:
         match = re.search(r"([\u4e00-\u9fa5A-Za-z]+)(天气|weather)", text)

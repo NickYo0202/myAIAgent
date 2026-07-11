@@ -34,6 +34,8 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class LongTermMemoryLifecycleTest {
+    private static final String TEST_USER_ID = "user-1";
+
     @Test
     void duplicateMemoryTouchesExistingAndSkipsInsert() {
         MemoryHarness harness = new MemoryHarness();
@@ -113,8 +115,8 @@ class LongTermMemoryLifecycleTest {
         harness.mapper.setExpireTime(memory.memoryId(), Instant.now().minus(1, ChronoUnit.DAYS));
         harness.vectorStore.nextSearchScores = Map.of(memory.memoryId(), 0.99);
 
-        Map<String, Integer> result = harness.service.runLifecycle();
-        List<LongTermMemoryHit> hits = harness.service.search("会议", 5, 0.0);
+        Map<String, Integer> result = harness.service.runLifecycle(TEST_USER_ID);
+        List<LongTermMemoryHit> hits = harness.service.search("会议", 5, 0.0, TEST_USER_ID);
 
         assertEquals(1, result.get("expired"));
         assertEquals("EXPIRED", harness.mapper.status(memory.memoryId()));
@@ -135,7 +137,7 @@ class LongTermMemoryLifecycleTest {
                 hit(active.memoryId(), "回答用中文"),
                 hit(deleted.memoryId(), "回答用英文"),
                 hit(expired.memoryId(), "回答用日文")
-        ));
+        ), TEST_USER_ID);
 
         assertTrue(context.contains("回答用中文"));
         assertFalse(context.contains("回答用英文"));
@@ -148,7 +150,7 @@ class LongTermMemoryLifecycleTest {
         LongTermMemoryView decay = harness.service.saveManual(request("preference", "历史偏好仍然高度相关", 0.90));
         harness.mapper.setStatus(decay.memoryId(), "DECAY");
 
-        String context = harness.service.buildPromptContext(List.of(hit(decay.memoryId(), "历史偏好仍然高度相关", 0.92)));
+        String context = harness.service.buildPromptContext(List.of(hit(decay.memoryId(), "历史偏好仍然高度相关", 0.92)), TEST_USER_ID);
 
         assertTrue(context.contains("历史偏好仍然高度相关"));
     }
@@ -159,7 +161,7 @@ class LongTermMemoryLifecycleTest {
         LongTermMemoryView decay = harness.service.saveManual(request("preference", "低相关旧偏好", 0.90));
         harness.mapper.setStatus(decay.memoryId(), "DECAY");
 
-        String context = harness.service.buildPromptContext(List.of(hit(decay.memoryId(), "低相关旧偏好", 0.70)));
+        String context = harness.service.buildPromptContext(List.of(hit(decay.memoryId(), "低相关旧偏好", 0.70)), TEST_USER_ID);
 
         assertFalse(context.contains("低相关旧偏好"));
     }
@@ -173,7 +175,7 @@ class LongTermMemoryLifecycleTest {
         store.upsert(memoryRecord(12, "EXPIRED"), query);
         store.upsert(memoryRecord(13, "DELETED"), query);
 
-        List<Long> ids = store.search("demo-user", "global", "default", query, 10).stream()
+        List<Long> ids = store.search(TEST_USER_ID, "global", "default", query, 10).stream()
                 .map(MemoryVectorHit::memoryId)
                 .toList();
 
@@ -191,8 +193,8 @@ class LongTermMemoryLifecycleTest {
         harness.mapper.setStatus(second.memoryId(), "DECAY");
         harness.mapper.log(first.memoryId(), "DUPLICATE_SKIP", "system", "", "", Timestamp.from(Instant.now()));
 
-        MemoryMetrics metrics = harness.service.metrics();
-        List<MemoryLogEntry> logs = harness.service.logs(first.memoryId());
+        MemoryMetrics metrics = harness.service.metrics(TEST_USER_ID);
+        List<MemoryLogEntry> logs = harness.service.logs(first.memoryId(), TEST_USER_ID);
 
         assertEquals(1, metrics.statusCounts().get("ACTIVE"));
         assertEquals(1, metrics.statusCounts().get("DECAY"));
@@ -213,7 +215,7 @@ class LongTermMemoryLifecycleTest {
         harness.mapper.log(second.memoryId(), "CONFLICT_RESOLVED", "system", "", "", Timestamp.from(Instant.now()));
         harness.mapper.setStatus(second.memoryId(), "EXPIRED");
 
-        MemoryMetrics metrics = harness.service.metrics();
+        MemoryMetrics metrics = harness.service.metrics(TEST_USER_ID);
 
         assertEquals(1, metrics.recallHitCount());
         assertEquals(1, metrics.conflictResolvedCount());
@@ -227,7 +229,7 @@ class LongTermMemoryLifecycleTest {
         MemoryHarness harness = new MemoryHarness();
         LongTermMemoryView memory = harness.service.saveManual(request("other", "临时但可保留的信息", 0.20));
 
-        Map<String, Integer> result = harness.service.runLifecycle();
+        Map<String, Integer> result = harness.service.runLifecycle(TEST_USER_ID);
 
         assertEquals(0, result.get("decayed"));
         assertEquals("ACTIVE", harness.mapper.status(memory.memoryId()));
@@ -242,7 +244,7 @@ class LongTermMemoryLifecycleTest {
         harness.mapper.setStatus(decay.memoryId(), "DECAY");
         harness.mapper.setStatus(expired.memoryId(), "EXPIRED");
 
-        int count = harness.service.clear();
+        int count = harness.service.clear(TEST_USER_ID);
 
         assertEquals(3, count);
         assertEquals("DELETED", harness.mapper.status(active.memoryId()));
@@ -264,7 +266,7 @@ class LongTermMemoryLifecycleTest {
     }
 
     private static LongTermMemorySaveRequest request(String type, String content, double importance) {
-        return new LongTermMemorySaveRequest(null, content, type, importance);
+        return new LongTermMemorySaveRequest(null, content, type, importance, TEST_USER_ID);
     }
 
     private static LongTermMemoryHit hit(long id, String content) {
@@ -278,7 +280,7 @@ class LongTermMemoryLifecycleTest {
     private static LongTermMemoryRecord memoryRecord(long id, String status) {
         return new LongTermMemoryRecord(
                 id,
-                "demo-user",
+                TEST_USER_ID,
                 "preference",
                 "测试记忆 " + id,
                 "测试记忆 " + id,

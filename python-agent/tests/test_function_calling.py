@@ -1,12 +1,14 @@
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.executor import AgentExecutor
-from app.tools import TOOL_REGISTRY, ToolExecutionError
+from app.tools import TOOL_REGISTRY, Tool, ToolExecutionError
 
 
 class FakeToolCallingClient:
@@ -95,11 +97,36 @@ class FunctionCallingTest(unittest.TestCase):
         self.assertEqual("UNKNOWN_TOOL", result["tool_calls"][0]["error"]["error_code"])
 
     def test_rag_failure_uses_standard_tool_error(self):
-        with self.assertRaises(ToolExecutionError) as caught:
-            TOOL_REGISTRY["knowledge_search"].call({"query": "测试", "rag_base_url": "http://127.0.0.1:1/api/rag"})
+        with patch.dict(os.environ, {"RAG_BASE_URL": "http://127.0.0.1:1/api/rag"}):
+            with self.assertRaises(ToolExecutionError) as caught:
+                TOOL_REGISTRY["knowledge_search"].call({"query": "测试"})
 
         self.assertEqual("RAG_UNAVAILABLE", caught.exception.error_code)
         self.assertTrue(caught.exception.retryable)
+
+    def test_knowledge_search_schema_does_not_allow_model_controlled_rag_url(self):
+        schema = TOOL_REGISTRY["knowledge_search"].describe()["function"]["parameters"]["properties"]
+
+        self.assertNotIn("rag_base_url", schema)
+
+    def test_knowledge_search_auth_token_is_hidden_from_tool_history(self):
+        captured = {}
+        original = TOOL_REGISTRY["knowledge_search"]
+        TOOL_REGISTRY["knowledge_search"] = Tool(
+            "knowledge_search",
+            "test",
+            lambda payload: captured.update(payload) or {"answer": "ok", "sources": []},
+            {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+        )
+        try:
+            executor = AgentExecutor(llm_client=FakeToolCallingClient(tool_call_name="knowledge_search", arguments={"query": "测试"}))
+
+            result = executor.run("查知识库", "plan_execute", {"authToken": "Bearer secret-token"}, "u-1", "s-1")
+
+            self.assertEqual("Bearer secret-token", captured["auth_token"])
+            self.assertNotIn("auth_token", result["tool_calls"][0]["arguments"])
+        finally:
+            TOOL_REGISTRY["knowledge_search"] = original
 
 
 if __name__ == "__main__":

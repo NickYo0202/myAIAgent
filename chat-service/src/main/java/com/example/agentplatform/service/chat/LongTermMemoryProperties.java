@@ -7,7 +7,6 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "agent.memory")
 public class LongTermMemoryProperties {
     private boolean enabled = true;
-    private String defaultUserId = "dev-user";
     private String defaultScopeType = "USER";
     private String defaultScopeId = "default";
     private int topK = 5;
@@ -23,9 +22,6 @@ public class LongTermMemoryProperties {
     public boolean enabled() { return enabled; }
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
-    public String defaultUserId() { return defaultUserId; }
-    public String getDefaultUserId() { return defaultUserId; }
-    public void setDefaultUserId(String defaultUserId) { this.defaultUserId = defaultUserId; }
     public String defaultScopeType() { return defaultScopeType; }
     public String getDefaultScopeType() { return defaultScopeType; }
     public void setDefaultScopeType(String defaultScopeType) { this.defaultScopeType = defaultScopeType; }

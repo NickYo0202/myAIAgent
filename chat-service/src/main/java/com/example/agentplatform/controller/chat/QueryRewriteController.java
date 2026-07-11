@@ -11,8 +11,13 @@ import com.example.agentplatform.util.chat.redis.*;
 import com.example.agentplatform.util.chat.vector.*;
 
 import com.example.agentplatform.common.web.ApiResponse;
+import com.example.agentplatform.common.auth.CurrentUser;
+import com.example.agentplatform.config.chat.CurrentUserExchange;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.server.ServerWebExchange;
 
 import java.util.*;
 
@@ -31,8 +36,12 @@ public class QueryRewriteController {
     }
 
     @PostMapping("/rewrite")
-    public ApiResponse<QueryRewriteResponse> rewrite(@RequestBody QueryRewriteRequest request) {
+    public ApiResponse<QueryRewriteResponse> rewrite(@RequestBody QueryRewriteRequest request, ServerWebExchange exchange) {
+        CurrentUser currentUser = CurrentUserExchange.required(exchange);
         ChatSession session = memoryStore.loadSessions().get(request.sessionId());
+        if (session != null && (session.userId() == null || session.userId().isBlank() || !session.userId().equals(currentUser.userId()))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
+        }
         List<ChatMessage> messages = session == null ? List.of() : session.messages();
         String summary = session == null ? "" : session.summary();
         QueryRewriteResult result = rewriteService.rewriteDetailed(request.userQuery(), tail(messages, 10), summary);

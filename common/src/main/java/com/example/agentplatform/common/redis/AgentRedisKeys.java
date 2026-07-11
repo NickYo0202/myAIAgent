@@ -37,6 +37,10 @@ public class AgentRedisKeys {
         return prefix + "chat:stream:" + clean(streamId) + ":state";
     }
 
+    public String chatStreamOwner(String streamId) {
+        return prefix + "chat:stream:" + clean(streamId) + ":owner";
+    }
+
     public String chatStreamCancel(String streamId) {
         return prefix + "chat:stream:" + clean(streamId) + ":cancel";
     }

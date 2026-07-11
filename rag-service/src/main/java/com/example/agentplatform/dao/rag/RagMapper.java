@@ -24,31 +24,40 @@ import java.util.Map;
 
 @Mapper
 public interface RagMapper {
-    @Update("CREATE TABLE IF NOT EXISTS rag_document (document_id VARCHAR(64) PRIMARY KEY, name VARCHAR(255) NOT NULL, content_type VARCHAR(128), chunk_count INT DEFAULT 0, create_time DATETIME NOT NULL)")
+    @Update("CREATE TABLE IF NOT EXISTS rag_document (document_id VARCHAR(64) PRIMARY KEY, name VARCHAR(255) NOT NULL, content_type VARCHAR(128), chunk_count INT DEFAULT 0, owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user', visibility VARCHAR(32) NOT NULL DEFAULT 'PRIVATE', create_time DATETIME NOT NULL, INDEX idx_rag_doc_owner(owner_user_id, create_time))")
     public void createDocumentTable();
 
-    @Update("CREATE TABLE IF NOT EXISTS knowledge_chunk (id VARCHAR(64) PRIMARY KEY, kb_id VARCHAR(64) NOT NULL, doc_id VARCHAR(64) NOT NULL, chunk_index INT NOT NULL, title VARCHAR(255), section VARCHAR(255), page INT DEFAULT 0, content MEDIUMTEXT NOT NULL, summary TEXT, metadata JSON, vector_id VARCHAR(128), sparse_vector_id VARCHAR(128), token_count INT DEFAULT 0, source VARCHAR(512), tags JSON, create_time DATETIME, INDEX idx_doc_id(doc_id), INDEX idx_kb_id(kb_id))")
+    @Update("CREATE TABLE IF NOT EXISTS knowledge_chunk (id VARCHAR(64) PRIMARY KEY, kb_id VARCHAR(64) NOT NULL, doc_id VARCHAR(64) NOT NULL, chunk_index INT NOT NULL, title VARCHAR(255), section VARCHAR(255), page INT DEFAULT 0, content MEDIUMTEXT NOT NULL, summary TEXT, metadata JSON, vector_id VARCHAR(128), sparse_vector_id VARCHAR(128), token_count INT DEFAULT 0, source VARCHAR(512), tags JSON, owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user', visibility VARCHAR(32) NOT NULL DEFAULT 'PRIVATE', create_time DATETIME, INDEX idx_doc_id(doc_id), INDEX idx_kb_id(kb_id), INDEX idx_chunk_owner(owner_user_id, kb_id))")
     public void createChunkTable();
 
-    @Update("CREATE TABLE IF NOT EXISTS rag_eval_dataset (id VARCHAR(64) PRIMARY KEY, kb_id VARCHAR(64) NOT NULL, name VARCHAR(255), description TEXT, create_time DATETIME)")
+    @Update("CREATE TABLE IF NOT EXISTS rag_eval_dataset (id VARCHAR(64) PRIMARY KEY, kb_id VARCHAR(64) NOT NULL, name VARCHAR(255), description TEXT, owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user', create_time DATETIME, INDEX idx_eval_dataset_owner(owner_user_id, create_time))")
     public void createEvalDatasetTable();
 
     @Update("CREATE TABLE IF NOT EXISTS rag_eval_question (id VARCHAR(64) PRIMARY KEY, dataset_id VARCHAR(64) NOT NULL, question TEXT NOT NULL, expected_doc_id VARCHAR(64), expected_chunk_ids JSON, answer_keywords JSON, expected_answer TEXT, category VARCHAR(128), create_time DATETIME, INDEX idx_dataset_id(dataset_id))")
     public void createEvalQuestionTable();
 
-    @Update("CREATE TABLE IF NOT EXISTS rag_eval_run (id VARCHAR(64) PRIMARY KEY, dataset_id VARCHAR(64) NOT NULL, kb_id VARCHAR(64) NOT NULL, name VARCHAR(255), status VARCHAR(32) NOT NULL, config JSON, metrics JSON, create_time DATETIME, start_time DATETIME, end_time DATETIME, INDEX idx_dataset_id(dataset_id))")
+    @Update("CREATE TABLE IF NOT EXISTS rag_eval_run (id VARCHAR(64) PRIMARY KEY, dataset_id VARCHAR(64) NOT NULL, kb_id VARCHAR(64) NOT NULL, name VARCHAR(255), status VARCHAR(32) NOT NULL, config JSON, metrics JSON, owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user', create_time DATETIME, start_time DATETIME, end_time DATETIME, INDEX idx_dataset_id(dataset_id), INDEX idx_eval_run_owner(owner_user_id, create_time))")
     public void createEvalRunTable();
 
     @Update("CREATE TABLE IF NOT EXISTS rag_eval_run_item (id VARCHAR(64) PRIMARY KEY, run_id VARCHAR(64) NOT NULL, question TEXT NOT NULL, expected_answer TEXT, answer_text MEDIUMTEXT, returned_chunk_ids JSON, hit BOOLEAN, first_rank INT, context_precision DOUBLE, context_recall DOUBLE, answer_relevancy DOUBLE, faithfulness DOUBLE, hallucinated BOOLEAN, refused BOOLEAN, error_message TEXT, create_time DATETIME, INDEX idx_run_id(run_id))")
     public void createEvalRunItemTable();
 
+    @Update("ALTER TABLE rag_document ADD COLUMN ${column} ${definition}")
+    public void addDocumentColumnIfMissing(@Param("column") String column, @Param("definition") String definition);
+
     @Update("ALTER TABLE knowledge_chunk ADD COLUMN ${column} ${definition}")
     public void addChunkColumnIfMissing(@Param("column") String column, @Param("definition") String definition);
+
+    @Update("ALTER TABLE rag_eval_dataset ADD COLUMN ${column} ${definition}")
+    public void addEvalDatasetColumnIfMissing(@Param("column") String column, @Param("definition") String definition);
+
+    @Update("ALTER TABLE rag_eval_run ADD COLUMN ${column} ${definition}")
+    public void addEvalRunColumnIfMissing(@Param("column") String column, @Param("definition") String definition);
 
     @Update("ALTER TABLE rag_eval_question ADD COLUMN ${column} ${definition}")
     public void addEvalQuestionColumnIfMissing(@Param("column") String column, @Param("definition") String definition);
 
-    @Select("SELECT document_id,name,content_type,chunk_count,create_time FROM rag_document ORDER BY create_time DESC")
+    @Select("SELECT document_id,name,content_type,chunk_count,owner_user_id,visibility,create_time FROM rag_document ORDER BY create_time DESC")
     public List<Map<String, Object>> loadDocuments();
 
     @Delete("DELETE FROM rag_document")
@@ -56,15 +65,15 @@ public interface RagMapper {
 
     @Insert("""
             <script>
-            INSERT INTO rag_document(document_id,name,content_type,chunk_count,create_time) VALUES
+            INSERT INTO rag_document(document_id,name,content_type,chunk_count,owner_user_id,visibility,create_time) VALUES
             <foreach collection="documents" item="document" separator=",">
-              (#{document.documentId}, #{document.name}, #{document.contentType}, #{document.chunkCount}, #{document.createTime})
+              (#{document.documentId}, #{document.name}, #{document.contentType}, #{document.chunkCount}, #{document.ownerUserId}, #{document.visibility}, #{document.createTime})
             </foreach>
             </script>
             """)
     public void insertDocuments(@Param("documents") List<RagDocumentRow> documents);
 
-    @Select("SELECT id,kb_id,doc_id,chunk_index,title,section,page,content,metadata,vector_id,sparse_vector_id,token_count,source,tags FROM knowledge_chunk ORDER BY doc_id,chunk_index")
+    @Select("SELECT id,kb_id,doc_id,chunk_index,title,section,page,content,metadata,vector_id,sparse_vector_id,token_count,source,tags,owner_user_id,visibility FROM knowledge_chunk ORDER BY doc_id,chunk_index")
     public List<Map<String, Object>> loadChunks();
 
     @Delete("DELETE FROM knowledge_chunk")
@@ -72,15 +81,15 @@ public interface RagMapper {
 
     @Insert("""
             <script>
-            INSERT INTO knowledge_chunk(id,kb_id,doc_id,chunk_index,title,section,page,content,summary,metadata,vector_id,sparse_vector_id,token_count,source,tags,create_time) VALUES
+            INSERT INTO knowledge_chunk(id,kb_id,doc_id,chunk_index,title,section,page,content,summary,metadata,vector_id,sparse_vector_id,token_count,source,tags,owner_user_id,visibility,create_time) VALUES
             <foreach collection="chunks" item="chunk" separator=",">
-              (#{chunk.id}, #{chunk.kbId}, #{chunk.docId}, #{chunk.chunkIndex}, #{chunk.title}, #{chunk.section}, #{chunk.page}, #{chunk.content}, #{chunk.summary}, #{chunk.metadataJson}, #{chunk.vectorId}, #{chunk.sparseVectorId}, #{chunk.tokenCount}, #{chunk.source}, #{chunk.tagsJson}, #{chunk.createTime})
+              (#{chunk.id}, #{chunk.kbId}, #{chunk.docId}, #{chunk.chunkIndex}, #{chunk.title}, #{chunk.section}, #{chunk.page}, #{chunk.content}, #{chunk.summary}, #{chunk.metadataJson}, #{chunk.vectorId}, #{chunk.sparseVectorId}, #{chunk.tokenCount}, #{chunk.source}, #{chunk.tagsJson}, #{chunk.ownerUserId}, #{chunk.visibility}, #{chunk.createTime})
             </foreach>
             </script>
             """)
     public void insertChunks(@Param("chunks") List<RagChunkRow> chunks);
 
-    @Insert("INSERT INTO rag_eval_dataset(id,kb_id,name,description,create_time) VALUES(#{id},#{kbId},#{name},#{description},#{createTime})")
+    @Insert("INSERT INTO rag_eval_dataset(id,kb_id,name,description,owner_user_id,create_time) VALUES(#{id},#{kbId},#{name},#{description},#{ownerUserId},#{createTime})")
     public void insertDataset(RagEvalDatasetRow dataset);
 
     @Insert("""
@@ -96,11 +105,11 @@ public interface RagMapper {
     @Insert("INSERT INTO rag_eval_question(id,dataset_id,question,expected_doc_id,expected_chunk_ids,answer_keywords,expected_answer,category,create_time) VALUES(#{id},#{datasetId},#{question},#{expectedDocId},#{expectedChunkIdsJson},#{answerKeywordsJson},#{expectedAnswer},#{category},#{createTime})")
     public void insertQuestion(RagEvalQuestionRow question);
 
-    @Select("SELECT d.id,d.kb_id,d.name,d.description,d.create_time,COUNT(q.id) question_count FROM rag_eval_dataset d LEFT JOIN rag_eval_question q ON d.id=q.dataset_id GROUP BY d.id,d.kb_id,d.name,d.description,d.create_time ORDER BY d.create_time DESC")
+    @Select("SELECT d.id,d.kb_id,d.name,d.description,d.owner_user_id,d.create_time,COUNT(q.id) question_count FROM rag_eval_dataset d LEFT JOIN rag_eval_question q ON d.id=q.dataset_id GROUP BY d.id,d.kb_id,d.name,d.description,d.owner_user_id,d.create_time ORDER BY d.create_time DESC")
     public List<Map<String, Object>> datasets();
 
-    @Select("SELECT COUNT(*) FROM rag_eval_dataset WHERE id=#{datasetId}")
-    public int datasetCount(@Param("datasetId") String datasetId);
+    @Select("SELECT COUNT(*) FROM rag_eval_dataset WHERE id=#{datasetId} AND owner_user_id=#{ownerUserId}")
+    public int datasetCount(@Param("datasetId") String datasetId, @Param("ownerUserId") String ownerUserId);
 
     @Select("SELECT id,question,expected_chunk_ids,answer_keywords,expected_answer,category FROM rag_eval_question WHERE dataset_id=#{datasetId} ORDER BY create_time ASC")
     public List<Map<String, Object>> questions(@Param("datasetId") String datasetId);
@@ -117,7 +126,7 @@ public interface RagMapper {
     @Delete("DELETE FROM rag_eval_question WHERE dataset_id=#{datasetId} AND id=#{questionId}")
     public int deleteQuestion(@Param("datasetId") String datasetId, @Param("questionId") String questionId);
 
-    @Insert("INSERT INTO rag_eval_run(id,dataset_id,kb_id,name,status,config,metrics,create_time,start_time,end_time) VALUES(#{id},#{datasetId},#{kbId},#{name},#{status},#{configJson},#{metricsJson},#{createTime},#{startTime},#{endTime})")
+    @Insert("INSERT INTO rag_eval_run(id,dataset_id,kb_id,name,status,config,metrics,owner_user_id,create_time,start_time,end_time) VALUES(#{id},#{datasetId},#{kbId},#{name},#{status},#{configJson},#{metricsJson},#{ownerUserId},#{createTime},#{startTime},#{endTime})")
     public void insertRun(RagEvalRunRow run);
 
     @Insert("""
@@ -136,29 +145,29 @@ public interface RagMapper {
     @Update("UPDATE rag_eval_run SET status='FAILED', metrics=#{metricsJson}, end_time=#{endTime} WHERE id=#{id}")
     public void failRun(@Param("id") String id, @Param("metricsJson") String metricsJson, @Param("endTime") Timestamp endTime);
 
-    @Select("SELECT id,dataset_id,kb_id,name,status,metrics,create_time,start_time,end_time FROM rag_eval_run ORDER BY create_time DESC")
+    @Select("SELECT id,dataset_id,kb_id,name,status,metrics,owner_user_id,create_time,start_time,end_time FROM rag_eval_run ORDER BY create_time DESC")
     public List<Map<String, Object>> runs();
 
-    @Select("SELECT id,dataset_id,kb_id,name,status,metrics,create_time,start_time,end_time FROM rag_eval_run WHERE id=#{runId}")
+    @Select("SELECT id,dataset_id,kb_id,name,status,metrics,owner_user_id,create_time,start_time,end_time FROM rag_eval_run WHERE id=#{runId}")
     public Map<String, Object> run(@Param("runId") String runId);
 
     @Select("SELECT id,run_id,question,expected_answer,answer_text,returned_chunk_ids,hit,first_rank,context_precision,context_recall,answer_relevancy,faithfulness,hallucinated,refused,error_message FROM rag_eval_run_item WHERE run_id=#{runId} ORDER BY create_time ASC")
     public List<Map<String, Object>> runItems(@Param("runId") String runId);
 }
 
-record RagDocumentRow(String documentId, String name, String contentType, int chunkCount, Timestamp createTime) {
+record RagDocumentRow(String documentId, String name, String contentType, int chunkCount, String ownerUserId, String visibility, Timestamp createTime) {
 }
 
-record RagChunkRow(String id, String kbId, String docId, int chunkIndex, String title, String section, int page, String content, String summary, String metadataJson, String vectorId, String sparseVectorId, int tokenCount, String source, String tagsJson, Timestamp createTime) {
+record RagChunkRow(String id, String kbId, String docId, int chunkIndex, String title, String section, int page, String content, String summary, String metadataJson, String vectorId, String sparseVectorId, int tokenCount, String source, String tagsJson, String ownerUserId, String visibility, Timestamp createTime) {
 }
 
-record RagEvalDatasetRow(String id, String kbId, String name, String description, Timestamp createTime) {
+record RagEvalDatasetRow(String id, String kbId, String name, String description, String ownerUserId, Timestamp createTime) {
 }
 
 record RagEvalQuestionRow(String id, String datasetId, String question, String expectedDocId, String expectedChunkIdsJson, String answerKeywordsJson, String expectedAnswer, String category, Timestamp createTime) {
 }
 
-record RagEvalRunRow(String id, String datasetId, String kbId, String name, String status, String configJson, String metricsJson, Timestamp createTime, Timestamp startTime, Timestamp endTime) {
+record RagEvalRunRow(String id, String datasetId, String kbId, String name, String status, String configJson, String metricsJson, String ownerUserId, Timestamp createTime, Timestamp startTime, Timestamp endTime) {
 }
 
 record RagEvalRunItemRow(String id, String runId, String question, String expectedAnswer, String answer, String returnedChunkIdsJson, boolean hit, int firstRank, double contextPrecision, double contextRecall, double answerRelevancy, double faithfulness, boolean hallucinated, boolean refused, String errorMessage, Timestamp createTime) {

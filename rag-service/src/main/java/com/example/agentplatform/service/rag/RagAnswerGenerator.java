@@ -54,10 +54,14 @@ public class RagAnswerGenerator {
     }
 
     public String generate(String question, List<KnowledgeChunk> sources) {
+        return generate(question, sources, "");
+    }
+
+    public String generate(String question, List<KnowledgeChunk> sources, String authorizationHeader) {
         if (!"llm".equalsIgnoreCase(answerMode)) {
             return fallbackAnswer(question, sources);
         }
-        String prompt = ragPrompt(question, sources);
+        String prompt = ragPrompt(question, sources, authorizationHeader);
         if (!deepSeekApiKey.isBlank()) {
             Optional<String> answer = callChatCompletion(deepSeekBaseUrl, deepSeekApiKey, deepSeekModel, prompt);
             if (answer.isPresent()) {
@@ -74,7 +78,11 @@ public class RagAnswerGenerator {
     }
 
     String ragPrompt(String question, List<KnowledgeChunk> sources) {
-        Optional<String> managedPrompt = renderManagedPrompt(question, sources);
+        return ragPrompt(question, sources, "");
+    }
+
+    String ragPrompt(String question, List<KnowledgeChunk> sources, String authorizationHeader) {
+        Optional<String> managedPrompt = renderManagedPrompt(question, sources, authorizationHeader);
         if (managedPrompt.isPresent()) {
             return managedPrompt.get();
         }
@@ -88,7 +96,7 @@ public class RagAnswerGenerator {
         return prompt.toString();
     }
 
-    private Optional<String> renderManagedPrompt(String question, List<KnowledgeChunk> sources) {
+    private Optional<String> renderManagedPrompt(String question, List<KnowledgeChunk> sources, String authorizationHeader) {
         if (promptServiceBaseUrl.isBlank()) {
             return Optional.empty();
         }
@@ -103,12 +111,15 @@ public class RagAnswerGenerator {
                 "variables", Map.of("question", question, "sources", sourceText.toString())
         );
         try {
-            HttpRequest request = HttpRequest.newBuilder()
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
                     .uri(URI.create(normalizeBaseUrl(promptServiceBaseUrl) + "/render"))
                     .timeout(Duration.ofSeconds(3))
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
-                    .build();
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)));
+            if (authorizationHeader != null && !authorizationHeader.isBlank()) {
+                builder.header("Authorization", authorizationHeader.trim());
+            }
+            HttpRequest request = builder.build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 return Optional.empty();

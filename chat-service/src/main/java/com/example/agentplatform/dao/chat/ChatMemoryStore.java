@@ -61,6 +61,7 @@ public class ChatMemoryStore {
             return;
         }
         mapper.createSessionTable();
+        migrateSessionTable();
         mapper.createMessageTable();
         if (mapper.loadSessions().isEmpty() && Files.exists(sessionsPath)) {
             Map<String, ChatSession> legacy = loadJsonSessions();
@@ -80,6 +81,16 @@ public class ChatMemoryStore {
         return loadJsonSessions();
     }
 
+    private void migrateSessionTable() {
+        try {
+            mapper.addSessionUserIdColumn();
+        } catch (RuntimeException exception) {
+            if (!isDuplicateColumnError(exception)) {
+                throw exception;
+            }
+        }
+    }
+
     private Map<String, ChatSession> loadJsonSessions() {
         if (!Files.exists(sessionsPath)) {
             return Map.of();
@@ -97,7 +108,7 @@ public class ChatMemoryStore {
                         }
                     }
                 }
-                ChatSession session = new ChatSession(value(row.get("id")), value(row.get("title")), value(row.get("summary")), instantValue(row.get("createTime")), instantValue(row.get("updateTime")), messages);
+                ChatSession session = new ChatSession(value(row.get("id")), value(row.get("title")), value(row.get("summary")), instantValue(row.get("createTime")), instantValue(row.get("updateTime")), messages, value(row.get("userId")));
                 if (!session.id().isBlank()) {
                     result.put(session.id(), session);
                 }
@@ -122,6 +133,7 @@ public class ChatMemoryStore {
             List<Map<String, Object>> rows = sessions.values().stream().map(session -> {
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("id", session.id());
+                row.put("userId", session.userId());
                 row.put("title", session.title());
                 row.put("summary", session.summary());
                 row.put("createTime", session.createTime().toString());
@@ -174,7 +186,8 @@ public class ChatMemoryStore {
                         value(columnValue(row, "summary")),
                         instantValue(columnValue(row, "create_time")),
                         instantValue(columnValue(row, "update_time")),
-                        new ArrayList<>(messages.getOrDefault(id, List.of()))
+                        new ArrayList<>(messages.getOrDefault(id, List.of())),
+                        value(columnValue(row, "user_id"))
                 ));
             }
             return result;
@@ -185,7 +198,7 @@ public class ChatMemoryStore {
 
     private void saveMysqlSessions(Map<String, ChatSession> sessions) {
         for (ChatSession session : sessions.values()) {
-            mapper.upsertSession(session.id(), session.title(), session.summary(), Timestamp.from(session.createTime()), Timestamp.from(session.updateTime()));
+            mapper.upsertSession(session.id(), session.userId(), session.title(), session.summary(), Timestamp.from(session.createTime()), Timestamp.from(session.updateTime()));
             mapper.deleteMessages(session.id());
             List<ChatMessageRow> messages = session.messages().stream()
                     .map(message -> new ChatMessageRow(message.id(), message.role(), message.content(), message.tokenCount(), message.summarized(), writeJson(message.metadata()), Timestamp.from(message.createTime())))
@@ -261,6 +274,23 @@ public class ChatMemoryStore {
 
     private boolean boolValue(Object value) {
         return value instanceof Boolean bool && bool;
+    }
+
+    private boolean isDuplicateColumnError(Throwable throwable) {
+        Throwable current = throwable;
+        while (current != null) {
+            String message = current.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(Locale.ROOT);
+                if (lower.contains("duplicate column")
+                        || lower.contains("column already exists")
+                        || lower.contains("already exists")) {
+                    return true;
+                }
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     private Instant instantValue(Object value) {

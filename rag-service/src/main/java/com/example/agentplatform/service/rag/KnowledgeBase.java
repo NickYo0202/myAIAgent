@@ -17,6 +17,8 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class KnowledgeBase {
+    private static final String LEGACY_USER = "legacy-user";
+    private static final String PRIVATE_VISIBILITY = "PRIVATE";
     private final Map<String, DocumentSummary> documents = new ConcurrentHashMap<>();
     private final Chunker chunker;
     private final EmbeddingModel embeddingModel;
@@ -66,6 +68,11 @@ public class KnowledgeBase {
     }
 
     public DocumentIngestResult ingest(DocumentSource source) {
+        return ingest(source, LEGACY_USER);
+    }
+
+    public DocumentIngestResult ingest(DocumentSource source, String ownerUserId) {
+        String owner = normalizeOwner(ownerUserId);
         List<ChunkDraft> drafts = chunker.split(source, chunkSize, chunkOverlap);
         List<String> chunkIds = new ArrayList<>();
         for (int i = 0; i < drafts.size(); i++) {
@@ -86,39 +93,47 @@ public class KnowledgeBase {
                     draft.metadata(),
                     chunkId,
                     "",
-                    0.0
+                    0.0,
+                    owner,
+                    PRIVATE_VISIBILITY
             );
             vectorStore.add(chunk, embeddingModel.embed(draft.content()));
             chunks.put(chunkId, chunk);
             chunkIds.add(chunkId);
         }
-        documents.put(source.id(), new DocumentSummary(source.id(), source.name(), source.contentType(), drafts.size(), source.createTime()));
+        documents.put(source.id(), new DocumentSummary(source.id(), source.name(), source.contentType(), drafts.size(), source.createTime(), owner, PRIVATE_VISIBILITY));
         bm25Index.rebuild(chunks.values());
         persistDocuments();
         persistChunks();
-        redisCache.incrementKbVersion("default");
+        redisCache.incrementKbVersion(scopedKbId(owner, "default"));
         return new DocumentIngestResult(source.id(), source.name(), drafts.size(), chunkIds);
     }
 
     public List<ChunkHit> retrieve(RetrieveRequest request) {
+        return retrieve(LEGACY_USER, request);
+    }
+
+    public List<ChunkHit> retrieve(String ownerUserId, RetrieveRequest request) {
+        String owner = normalizeOwner(ownerUserId);
         String query = expandQuery(firstNotBlank(request.rewrittenQuery(), request.originalQuery()));
         int vectorTopN = positiveOrDefault(request.vectorTopN(), 20);
         int keywordTopN = positiveOrDefault(request.keywordTopN(), 20);
         int finalTopK = Math.min(positiveOrDefault(request.finalTopK(), 5), 12);
-        if (query.isBlank() || documents.isEmpty()) {
+        if (query.isBlank() || documents(owner).isEmpty()) {
             return List.of();
         }
         String kbId = firstNotBlank(request.kbId(), "default");
+        String cacheKbId = scopedKbId(owner, kbId);
         RagRetrieveCacheConfig cacheConfig = RagRetrieveCacheConfig.rrf(rrfK, rerankerEnabled, rerankerModel);
-        Optional<List<ChunkHit>> cached = redisCache.getRetrieve(kbId, query, vectorTopN, keywordTopN, finalTopK, cacheConfig);
+        Optional<List<ChunkHit>> cached = redisCache.getRetrieve(cacheKbId, query, vectorTopN, keywordTopN, finalTopK, cacheConfig);
         if (cached.isPresent()) {
             return cached.get();
         }
-        List<ChunkHit> rrfHits = new RrfFusion(rrfK).fuse(search(query, vectorTopN), bm25Search(query, keywordTopN));
+        List<ChunkHit> rrfHits = new RrfFusion(rrfK).fuse(search(owner, query, vectorTopN), bm25Search(owner, query, keywordTopN));
         List<ChunkHit> hits = new RagRerankSupport().rerankOrFallback(query, rrfHits, rerankerEnabled, rerankerCandidateTopN, reranker).stream()
                 .limit(finalTopK)
                 .toList();
-        redisCache.putRetrieve(kbId, query, vectorTopN, keywordTopN, finalTopK, hits, cacheConfig);
+        redisCache.putRetrieve(cacheKbId, query, vectorTopN, keywordTopN, finalTopK, hits, cacheConfig);
         return hits;
     }
 
@@ -135,9 +150,14 @@ public class KnowledgeBase {
     }
 
     public RagEvaluationResult evaluate(RagEvaluationRequest request) {
+        return evaluate(LEGACY_USER, request);
+    }
+
+    public RagEvaluationResult evaluate(String ownerUserId, RagEvaluationRequest request) {
+        String owner = normalizeOwner(ownerUserId);
         List<RagEvalQuestion> questions = request.questions() == null ? List.of() : request.questions();
         if (questions.isEmpty() && request.datasetId() != null && !request.datasetId().isBlank()) {
-            questions = evalCatalog.questions(request.datasetId());
+            questions = evalCatalog.questions(owner, request.datasetId());
         }
         if (questions.isEmpty()) {
             return new RagEvaluationResult(0, 0, 0, 0, List.of());
@@ -146,7 +166,7 @@ public class KnowledgeBase {
         List<RagEvaluationItem> items = new ArrayList<>();
         for (RagEvalQuestion question : questions) {
             RetrieveRequest retrieveRequest = new RetrieveRequest(null, request.kbId(), null, question.question(), question.question(), request.vectorTopN(), request.keywordTopN(), request.finalTopK());
-            List<ChunkHit> hits = retrieve(retrieveRequest);
+            List<ChunkHit> hits = retrieve(owner, retrieveRequest);
             String answer = evaluationAnswer(question, hits);
             items.add(scorer.score(question, hits, answer));
         }
@@ -154,12 +174,17 @@ public class KnowledgeBase {
     }
 
     public RagEvalRun createEvaluationRun(RagEvalRunRequest request) {
+        return createEvaluationRun(LEGACY_USER, request);
+    }
+
+    public RagEvalRun createEvaluationRun(String ownerUserId, RagEvalRunRequest request) {
+        String owner = normalizeOwner(ownerUserId);
         String datasetId = blankToDefault(request.datasetId(), "");
         if (datasetId.isBlank()) {
             throw new IllegalArgumentException("评测集 ID 不能为空。");
         }
         String kbId = blankToDefault(request.kbId(), "default");
-        List<RagEvalQuestion> questions = evalCatalog.questions(datasetId);
+        List<RagEvalQuestion> questions = evalCatalog.questions(owner, datasetId);
         boolean formal = Boolean.TRUE.equals(request.formal());
         boolean sampleSizeWarning = questions.size() < 50;
         if (formal && sampleSizeWarning) {
@@ -172,17 +197,17 @@ public class KnowledgeBase {
                 "formal", formal,
                 "sampleSizeWarning", sampleSizeWarning
         );
-        RagEvalRun run = evalCatalog.createRun(datasetId, kbId, blankToDefault(request.name(), "RAG 评测运行"), config);
+        RagEvalRun run = evalCatalog.createRun(owner, datasetId, kbId, blankToDefault(request.name(), "RAG 评测运行"), config);
         try {
             RagEvaluationRequest evaluationRequest = new RagEvaluationRequest(kbId, datasetId, request.vectorTopN(), request.keywordTopN(), request.finalTopK(), questions);
-            RagEvaluationResult result = evaluate(evaluationRequest).withSampleSizeWarning(sampleSizeWarning);
+            RagEvaluationResult result = evaluate(owner, evaluationRequest).withSampleSizeWarning(sampleSizeWarning);
             List<RagEvalRunItem> runItems = new ArrayList<>();
             for (RagEvaluationItem item : result.items()) {
                 RagEvalQuestion question = questions.stream()
                         .filter(candidate -> candidate.question().equals(item.question()))
                         .findFirst()
                         .orElse(new RagEvalQuestion(item.question(), List.of(), List.of()));
-                List<ChunkHit> hits = retrieve(new RetrieveRequest(null, kbId, null, item.question(), item.question(), request.vectorTopN(), request.keywordTopN(), request.finalTopK()));
+                List<ChunkHit> hits = retrieve(owner, new RetrieveRequest(null, kbId, null, item.question(), item.question(), request.vectorTopN(), request.keywordTopN(), request.finalTopK()));
                 runItems.add(new RagEvalRunItem(
                         UUID.randomUUID().toString(),
                         run.runId(),
@@ -213,20 +238,40 @@ public class KnowledgeBase {
         return evalCatalog.runs();
     }
 
+    public List<RagEvalRun> evaluationRuns(String ownerUserId) {
+        return evalCatalog.runs(normalizeOwner(ownerUserId));
+    }
+
     public Optional<RagEvalRun> evaluationRun(String runId) {
         return evalCatalog.run(runId);
+    }
+
+    public Optional<RagEvalRun> evaluationRun(String ownerUserId, String runId) {
+        return evalCatalog.run(normalizeOwner(ownerUserId), runId);
     }
 
     public List<RagEvalRunItem> evaluationRunItems(String runId) {
         return evalCatalog.runItems(runId);
     }
 
+    public List<RagEvalRunItem> evaluationRunItems(String ownerUserId, String runId) {
+        return evalCatalog.runItems(normalizeOwner(ownerUserId), runId);
+    }
+
     public RagEvalRunComparison compareEvaluationRuns(String leftRunId, String rightRunId) {
         return evalCatalog.compareRuns(leftRunId, rightRunId);
     }
 
+    public RagEvalRunComparison compareEvaluationRuns(String ownerUserId, String leftRunId, String rightRunId) {
+        return evalCatalog.compareRuns(normalizeOwner(ownerUserId), leftRunId, rightRunId);
+    }
+
     public RagEvalTrend evaluationTrends(String datasetId, int limit) {
         return evalCatalog.trends(datasetId, limit);
+    }
+
+    public RagEvalTrend evaluationTrends(String ownerUserId, String datasetId, int limit) {
+        return evalCatalog.trends(normalizeOwner(ownerUserId), datasetId, limit);
     }
 
     private RagEvaluationResult summarizeEvaluation(List<RagEvaluationItem> items) {
@@ -258,31 +303,59 @@ public class KnowledgeBase {
         return evalCatalog.createDataset(blankToDefault(request.kbId(), "default"), blankToDefault(request.name(), "未命名评测集"), blankToDefault(request.description(), ""), request.questions());
     }
 
+    public RagEvalDataset createDataset(String ownerUserId, RagEvalDatasetCreateRequest request) {
+        return evalCatalog.createDataset(normalizeOwner(ownerUserId), blankToDefault(request.kbId(), "default"), blankToDefault(request.name(), "未命名评测集"), blankToDefault(request.description(), ""), request.questions());
+    }
+
     public List<RagEvalDataset> datasets() {
         return evalCatalog.datasets();
+    }
+
+    public List<RagEvalDataset> datasets(String ownerUserId) {
+        return evalCatalog.datasets(normalizeOwner(ownerUserId));
     }
 
     public List<RagEvalQuestion> datasetQuestions(String datasetId) {
         return evalCatalog.questions(datasetId);
     }
 
+    public List<RagEvalQuestion> datasetQuestions(String ownerUserId, String datasetId) {
+        return evalCatalog.questions(normalizeOwner(ownerUserId), datasetId);
+    }
+
     public RagEvalQuestion addDatasetQuestion(String datasetId, RagEvalQuestion question) {
         return evalCatalog.addQuestion(datasetId, question);
+    }
+
+    public RagEvalQuestion addDatasetQuestion(String ownerUserId, String datasetId, RagEvalQuestion question) {
+        return evalCatalog.addQuestion(normalizeOwner(ownerUserId), datasetId, question);
     }
 
     public RagEvalQuestion updateDatasetQuestion(String datasetId, String questionId, RagEvalQuestion question) {
         return evalCatalog.updateQuestion(datasetId, questionId, question);
     }
 
+    public RagEvalQuestion updateDatasetQuestion(String ownerUserId, String datasetId, String questionId, RagEvalQuestion question) {
+        return evalCatalog.updateQuestion(normalizeOwner(ownerUserId), datasetId, questionId, question);
+    }
+
     public void deleteDatasetQuestion(String datasetId, String questionId) {
         evalCatalog.deleteQuestion(datasetId, questionId);
     }
 
+    public void deleteDatasetQuestion(String ownerUserId, String datasetId, String questionId) {
+        evalCatalog.deleteQuestion(normalizeOwner(ownerUserId), datasetId, questionId);
+    }
+
     public List<KnowledgeChunk> search(String question, int topK) {
+        return search(LEGACY_USER, question, topK);
+    }
+
+    public List<KnowledgeChunk> search(String ownerUserId, String question, int topK) {
         if (question == null || question.isBlank() || documents.isEmpty()) {
             return List.of();
         }
-        Set<String> activeDocumentIds = new HashSet<>(documents.keySet());
+        Set<String> activeDocumentIds = activeDocumentIds(normalizeOwner(ownerUserId));
         return vectorStore.search(question, embeddingModel.embed(question), Math.max(topK * 5, topK))
                 .stream()
                 .map(chunk -> chunks.getOrDefault(chunk.id(), chunk).withScore(chunk.score()))
@@ -297,6 +370,14 @@ public class KnowledgeBase {
                 .toList();
     }
 
+    public List<DocumentSummary> documents(String ownerUserId) {
+        String owner = normalizeOwner(ownerUserId);
+        return documents.values().stream()
+                .filter(document -> owner.equals(document.ownerUserId()))
+                .sorted(Comparator.comparing(DocumentSummary::createTime).reversed())
+                .toList();
+    }
+
     public List<KnowledgeChunk> allChunks() {
         Set<String> activeDocumentIds = new HashSet<>(documents.keySet());
         return chunks.values().stream()
@@ -305,12 +386,25 @@ public class KnowledgeBase {
                 .toList();
     }
 
+    public List<KnowledgeChunk> allChunks(String ownerUserId) {
+        Set<String> activeDocumentIds = activeDocumentIds(normalizeOwner(ownerUserId));
+        return chunks.values().stream()
+                .filter(chunk -> activeDocumentIds.contains(chunk.documentId()))
+                .sorted(Comparator.comparing(KnowledgeChunk::source).thenComparingInt(KnowledgeChunk::chunkIndex))
+                .toList();
+    }
+
     public DocumentDeleteResult delete(String documentId) {
+        return delete(LEGACY_USER, documentId);
+    }
+
+    public DocumentDeleteResult delete(String ownerUserId, String documentId) {
+        String owner = normalizeOwner(ownerUserId);
         if (documentId == null || documentId.isBlank()) {
             throw new IllegalArgumentException("文档 ID 不能为空。");
         }
         DocumentSummary existing = documents.get(documentId);
-        if (existing == null) {
+        if (existing == null || !owner.equals(existing.ownerUserId())) {
             throw new IllegalArgumentException("文档不存在或已删除。");
         }
         vectorStore.deleteByDocumentId(documentId);
@@ -319,17 +413,37 @@ public class KnowledgeBase {
         bm25Index.rebuild(chunks.values());
         persistDocuments();
         persistChunks();
-        redisCache.incrementKbVersion("default");
+        redisCache.incrementKbVersion(scopedKbId(owner, "default"));
         return new DocumentDeleteResult(documentId, existing.name(), existing.chunkCount());
     }
 
     private List<ChunkHit> bm25Search(String query, int topK) {
-        Set<String> activeDocumentIds = new HashSet<>(documents.keySet());
+        return bm25Search(LEGACY_USER, query, topK);
+    }
+
+    private List<ChunkHit> bm25Search(String ownerUserId, String query, int topK) {
+        Set<String> activeDocumentIds = activeDocumentIds(normalizeOwner(ownerUserId));
         return bm25Index.search(query, topK).stream()
                 .map(hit -> hit.chunk().withScore(hit.score()))
                 .filter(chunk -> activeDocumentIds.contains(chunk.documentId()))
                 .map(chunk -> new ChunkHit(chunk.id(), chunk.documentId(), chunk.kbId(), chunk.content(), chunk.source(), chunk.section(), chunk.page(), chunk.chunkIndex(), 0, chunk.score(), chunk.score()))
                 .toList();
+    }
+
+    private Set<String> activeDocumentIds(String ownerUserId) {
+        Set<String> activeDocumentIds = new HashSet<>();
+        documents.values().stream()
+                .filter(document -> ownerUserId.equals(document.ownerUserId()))
+                .forEach(document -> activeDocumentIds.add(document.documentId()));
+        return activeDocumentIds;
+    }
+
+    private String normalizeOwner(String ownerUserId) {
+        return ownerUserId == null || ownerUserId.isBlank() ? LEGACY_USER : ownerUserId.trim();
+    }
+
+    private String scopedKbId(String ownerUserId, String kbId) {
+        return normalizeOwner(ownerUserId) + ":" + blankToDefault(kbId, "default");
     }
 
     private String expandQuery(String query) {

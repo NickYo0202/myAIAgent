@@ -26,10 +26,16 @@ public class ChunkCatalog {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Path path;
     private final RagMysql mysql;
+    private final List<KnowledgeChunk> memoryChunks;
 
     private ChunkCatalog(Path path, RagMysql mysql) {
+        this(path, mysql, null);
+    }
+
+    private ChunkCatalog(Path path, RagMysql mysql, List<KnowledgeChunk> memoryChunks) {
         this.path = path;
         this.mysql = mysql;
+        this.memoryChunks = memoryChunks;
     }
 
     public static ChunkCatalog fromEnv(RagMapper ragMapper) {
@@ -37,7 +43,14 @@ public class ChunkCatalog {
         return new ChunkCatalog(Path.of(value.isBlank() ? "/data/rag/chunks.json" : value), RagMysql.fromEnv(ragMapper));
     }
 
+    public static ChunkCatalog inMemory() {
+        return new ChunkCatalog(null, RagMysql.fromEnv(null), new ArrayList<>());
+    }
+
     public List<KnowledgeChunk> load() {
+        if (memoryChunks != null) {
+            return List.copyOf(memoryChunks);
+        }
         if (mysql.enabled()) {
             return mysql.loadChunks();
         }
@@ -70,7 +83,9 @@ public class ChunkCatalog {
                         Map.of(),
                         stringValue(row.get("vectorId")),
                         stringValue(row.get("sparseVectorId")),
-                        0
+                        0,
+                        stringValue(row.get("ownerUserId")),
+                        stringValue(row.get("visibility"))
                 ));
             }
             return result;
@@ -80,6 +95,11 @@ public class ChunkCatalog {
     }
 
     public void save(List<KnowledgeChunk> chunks) {
+        if (memoryChunks != null) {
+            memoryChunks.clear();
+            memoryChunks.addAll(chunks == null ? List.of() : chunks);
+            return;
+        }
         if (mysql.enabled()) {
             mysql.replaceChunks(chunks);
             return;
@@ -103,6 +123,8 @@ public class ChunkCatalog {
                         row.put("metadata", chunk.metadata());
                         row.put("vectorId", chunk.vectorId());
                         row.put("sparseVectorId", chunk.sparseVectorId());
+                        row.put("ownerUserId", chunk.ownerUserId());
+                        row.put("visibility", chunk.visibility());
                         return row;
                     })
                     .toList();

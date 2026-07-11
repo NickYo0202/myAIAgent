@@ -1,7 +1,7 @@
 # AI Agent 项目阶段汇报
 
-更新时间：2026-05-30  
-当前分支：`main`
+更新时间：2026-07-08
+当前分支：`codex/user-auth-foundation`
 
 ## 0. 当前开发约定
 
@@ -34,7 +34,7 @@
 
 ## 1. 项目定位
 
-本项目是一个本地可一键启动的企业级 AI Agent 平台原型，目标是验证企业知识库问答、跨会话个性化记忆和多模型应用编排的核心链路，包括：
+本项目是一个本地可一键启动的企业级 AI Agent 平台第一版，目标是打通企业知识库问答、跨会话个性化记忆和多模型应用编排的核心链路，并完成单租户多用户 JWT 鉴权基础设施，包括：
 
 - 多轮对话
 - 知识库 RAG 问答，包含 Milvus dense、本地 BM25、RRF 融合和 BGE rerank 精排
@@ -50,7 +50,7 @@
 
 ## 2. 当前已完成能力
 
-### 2.1 本地完整服务架构
+### 2.1 本地完整服务架构与鉴权边界
 
 已完成多模块 Spring Boot 工程和 Docker Compose 本地部署。
 
@@ -59,13 +59,14 @@
 | 模块 | 作用 |
 | --- | --- |
 | `gateway-service` | API 网关入口 |
-| `auth-service` | 认证模块原型 |
-| `chat-service` | 对话、RAG 接入、长期记忆接入 |
-| `rag-service` | 知识库导入、切片、检索、回答 |
-| `agent-service` | Function Calling API、流式 Agent 代理、工具调用历史 |
-| `model-service` | 模型列表与路由演示 |
+| `auth-service` | 用户注册、登录、JWT、refresh session、当前用户资料 |
+| `chat-service` | 对话、RAG 接入、长期记忆接入、按 JWT 用户隔离会话 |
+| `rag-service` | 知识库导入、切片、检索、回答、评测，按 JWT 用户隔离数据 |
+| `agent-service` | 对外 Agent API、JWT 鉴权与审计边界、流式 Agent 代理、工具调用历史 |
+| `prompt-service` | Prompt 模板管理、渲染与调用日志，按 JWT 用户隔离 |
+| `model-service` | 模型列表与场景路由 |
 | `image-service` | 文生图接口 |
-| `python-agent` | Python Agent 执行器、Tool Registry、工具执行 |
+| `python-agent` | Python Agent 内部执行器、Tool Registry、工具执行，仅供 `agent-service` 通过 Docker 内网访问 |
 
 基础设施包括：
 
@@ -75,6 +76,8 @@
 - Milvus
 - BGE embedding/rerank 服务
 - Nginx
+
+当前认证边界已经覆盖 Auth、Chat、Memory、Agent、RAG、Prompt、Image、Model 服务入口。除 `/api/auth/register`、`/api/auth/login`、`/api/auth/refresh`、`/api/auth/logout` 外，业务接口默认要求 `Authorization: Bearer <accessToken>`；缺失、非法或过期 token 返回 `401`，普通用户访问 `/api/admin/**` 返回 `403`。业务服务统一以 JWT 解析出的 `CurrentUser` 作为可信用户身份，不信任前端或普通业务请求体中的 `userId`。Python Agent 在 Docker Compose 中不再通过宿主机端口或 Nginx 公开暴露，仅作为 `agent-service` 背后的内部执行服务存在。
 
 ### 2.2 对话能力
 
@@ -175,7 +178,7 @@ RAG 是当前项目完成度最高、最核心的部分。
 - 支持长期记忆管理 UI 展示状态、重要度、置信度、访问次数、过期时间和日志。
 - 支持记忆列表、保存、搜索、删除、清空、设置、metrics、lifecycle、logs 等接口。
 
-当前长期记忆已经覆盖“记得住、搜得到、用得上、可治理”的本地工程闭环；生产化仍需要补真实用户体系、权限隔离和更完整审计后台。
+当前长期记忆已经覆盖“记得住、搜得到、用得上、可治理”的工程闭环；并且已经按 JWT 用户身份完成隔离。生产化仍需要补更完整的审计后台、管理员控制台和配额治理。
 
 ### 2.7 文生图
 
@@ -190,16 +193,19 @@ RAG 是当前项目完成度最高、最核心的部分。
 
 当前没有在前端暴露复杂模型参数，符合普通用户的使用方式。
 
-### 2.8 前端页面
+### 2.8 前端页面与用户态
 
 已完成最小可用前端。
 
 当前主要页面：
 
+- 登录 / 注册
 - 对话
 - 知识库
 - 文生图
 - 长期记忆管理
+- Prompt 管理
+- RAG 评测
 
 已移除：
 
@@ -219,18 +225,18 @@ RAG 是当前项目完成度最高、最核心的部分。
 - 将 replay buffer 从单 Redis 实例扩展到生产级 Redis 高可用。
 - 增加更完整的流式调用观测、限流和告警。
 
-### 3.2 生产级用户体系和权限
+### 3.2 用户体系后续生产化
 
-当前认证和用户隔离仍是原型级。
+当前单租户多用户 JWT 鉴权、业务接口用户隔离和管理员路径拦截已经落地，但仍不是完整生产化方案。
 
 后续需要补齐：
 
-- 用户登录注册完整流程。
-- JWT / Session 安全策略。
-- 用户级知识库隔离。
-- 用户级长期记忆隔离。
-- 管理员权限。
-- 操作审计。
+- 更完整的审计 UI 和管理员控制台。
+- 配额、限流和资源治理。
+- SSO / OIDC 集成。
+- 如果从 Bearer Token 切换到 Cookie，会话和 CSRF 策略需要单独设计。
+- 浏览器端全链路 E2E 自动化。
+- 多租户 / 团队共享模型与权限继承。
 
 ### 3.3 多知识库管理
 
@@ -330,7 +336,8 @@ RAG 是当前项目完成度最高、最核心的部分。
 | 模型前端配置 | 已取消 | 不暴露给普通用户 |
 | 工作流 | 已取消 | 当前阶段明确不做，后端已移除 |
 | 真实流式输出 | 已完成 | DeepSeek/Qwen 原生 stream + Redis Stream replay |
-| 多租户权限 | 未完成 | 当前是本地原型 |
+| 单租户多用户鉴权 | 已完成第一版 | Auth/Chat/Memory/Agent/RAG/Prompt/Image/Model 已按 JWT 用户隔离 |
+| 多租户/团队共享 | 未完成 | 当前明确不在这一版范围内 |
 | RAG 自动评测看板 | 已完成工程闭环 | 阈值、诊断、趋势、对比、样本管理和前端展示 |
 | 生产级模型网关 | 未完成 | 需要补计费、监控、熔断、重试 |
 
@@ -382,36 +389,28 @@ RAG 知识库解决的是“用户上传资料里的知识”。
 
 ## 6. 已验证内容
 
-最近一次验证结果：
-
-- `docker compose -f docker/docker-compose.yml config` 已通过。
-- `docker run --rm -v /Users/nickyo/Documents/AI_agent/.worktrees/rag-rrf-bge-rerank:/workspace -v /Users/nickyo/.m2:/root/.m2 -w /workspace maven:3.9.9-eclipse-temurin-17 mvn -s docker/maven-settings-aliyun.xml -pl rag-service -am test` 已通过，覆盖 RRF 融合、单路召回保留、reranker 成功重排、reranker 失败回退和 retrieve cache key。
-- `docker run --rm -v /Users/nickyo/Documents/AI_agent/.worktrees/rag-rrf-bge-rerank:/workspace -v /Users/nickyo/.m2:/root/.m2 -w /workspace maven:3.9.9-eclipse-temurin-17 mvn -s docker/maven-settings-aliyun.xml -pl rag-service -am -Dmaven.test.skip=true package` 已通过。
-- `docker compose -f docker/docker-compose.yml build rag-service` 和 `docker compose -f docker/docker-compose.yml up -d --no-deps rag-service` 已通过。
-- 通过 `http://127.0.0.1:8080/api/rag/documents` 验证知识库列表恢复，返回 1 个文档、11 个切片。
-- 通过 `http://127.0.0.1:8080/api/memory/list` 验证长期记忆列表恢复，返回 1 条 ACTIVE 记忆。
-
-说明：一次 `docker compose up -d --build rag-service nginx` 触发了多个依赖服务并行构建，Maven build cache 的本地 metadata 出现并发写入问题；改为单独 `docker compose build rag-service` 后成功。
+本次文档/Schema 同步任务仅执行文档一致性校验，不宣称浏览器手工验证、Docker 全量联调或新的后端集成验证。
 
 ## 7. 当前风险和限制
 
 | 风险/限制 | 影响 | 建议 |
 | --- | --- | --- |
-| 当前仍是本地原型 | 不适合直接生产部署 | 补权限、监控、日志、CI/CD |
+| 当前仍是单租户第一版 | 不适合直接生产部署 | 补审计、配额、监控、日志、CI/CD |
 | SSE replay 依赖 Redis | Redis 异常时跨实例 replay 不可用 | 单实例回退进程内 buffer，生产建议使用高可用 Redis |
 | RAG reranker 可观测不足 | 出现精排失败时排查成本较高 | 补调用日志、指标、熔断和评测对照 |
-| 多用户隔离不足 | 多用户使用会有数据混杂风险 | 增加用户体系和权限模型 |
-| 长期记忆生产化不足 | 已有冲突、合并、过期和指标，真实用户隔离仍需加强 | 增加权限、审计和多租户治理 |
+| 多租户/团队共享未实现 | 暂不支持团队空间、共享知识库和租户级治理 | 单独设计租户模型、共享策略和管理员工具 |
+| 长期记忆生产化不足 | 已有冲突、合并、过期和指标，但仍缺审计 UI 和治理后台 | 增加权限、审计和多租户治理 |
 | 文档导入同步处理 | 大文件体验差 | 改为异步任务 |
 
 ## 8. 阶段结论
 
-当前项目已经完成一个可本地演示的 AI Agent 平台 MVP。
+当前项目已经完成一个可本地演示、具备第一版单租户多用户鉴权基础的 AI Agent 平台。
 
 最核心的成果是：
 
 - 搭建了完整的多服务工程结构。
 - 完成了本地一键启动依赖。
+- 完成了第一版用户注册、登录、JWT、refresh session，以及业务服务入口鉴权。
 - 把 RAG 从简单 demo 升级为 MySQL + Milvus + BGE embedding + 本地 BM25 + RRF + BGE reranker 的持久化混合检索系统。
 - 解决了知识库重启丢失、删除后仍能检索到旧内容、回答同质化等关键问题。
 - 增加了 Memory 2.0，让对话可以跨会话召回用户偏好和上下文，并支持合并、冲突处理、生命周期和指标。
@@ -421,7 +420,7 @@ RAG 知识库解决的是“用户上传资料里的知识”。
 后续优先级建议：
 
 1. 增强真实 SSE 流式输出的生产级观测、限流和高可用 replay。
-2. 补用户体系和数据隔离。
+2. 补审计 UI、管理员控制台、配额与 SSO/OIDC。
 3. 补异步文档导入。
 4. 对 RRF/reranker 链路做更细的可观测、限流和熔断。
 5. 对模型网关做日志、监控、重试、计费能力。

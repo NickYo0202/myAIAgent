@@ -79,8 +79,6 @@ services:
       QWEN_BASE_URL: ${QWEN_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
       QWEN_MODEL: ${QWEN_MODEL:-qwen3.6-plus}
       RAG_BASE_URL: http://rag-service:8083/api/rag
-    ports:
-      - "8100:8100"
 
   gateway-service:
     build:
@@ -97,8 +95,18 @@ services:
       dockerfile: Dockerfile.service
       args:
         SERVICE: auth-service
+    environment:
+      SPRING_DATASOURCE_URL: ${AUTH_SPRING_DATASOURCE_URL:-jdbc:mysql://mysql:3306/agent_platform?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+      SPRING_DATASOURCE_USERNAME: ${AUTH_SPRING_DATASOURCE_USERNAME:-root}
+      SPRING_DATASOURCE_PASSWORD: ${AUTH_SPRING_DATASOURCE_PASSWORD:-agent_root}
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
+      AUTH_JWT_ACCESS_TOKEN_TTL: ${AUTH_JWT_ACCESS_TOKEN_TTL:-PT2H}
+      AUTH_JWT_REFRESH_TOKEN_TTL: ${AUTH_JWT_REFRESH_TOKEN_TTL:-P30D}
     ports:
       - "8081:8081"
+    depends_on:
+      - mysql
 
   chat-service:
     build:
@@ -125,11 +133,11 @@ services:
       SPRING_DATA_REDIS_PORT: ${SPRING_DATA_REDIS_PORT:-6379}
       SPRING_DATA_REDIS_PASSWORD: ${SPRING_DATA_REDIS_PASSWORD:-}
       SPRING_DATA_REDIS_DATABASE: ${CHAT_SPRING_DATA_REDIS_DATABASE:-0}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
       AGENT_REDIS_STREAM_REPLAY_TTL_SECONDS: ${AGENT_REDIS_STREAM_REPLAY_TTL_SECONDS:-1800}
       AGENT_REDIS_STREAM_MAX_EVENTS: ${AGENT_REDIS_STREAM_MAX_EVENTS:-1024}
       AGENT_REDIS_STREAM_CANCEL_TTL_SECONDS: ${AGENT_REDIS_STREAM_CANCEL_TTL_SECONDS:-1800}
       AGENT_MEMORY_ENABLED: ${AGENT_MEMORY_ENABLED:-true}
-      AGENT_MEMORY_DEFAULT_USER_ID: ${AGENT_MEMORY_DEFAULT_USER_ID:-dev-user}
       AGENT_MEMORY_TOP_K: ${AGENT_MEMORY_TOP_K:-5}
       AGENT_MEMORY_MIN_SCORE: ${AGENT_MEMORY_MIN_SCORE:-0.70}
       AGENT_MEMORY_DUPLICATE_SCORE: ${AGENT_MEMORY_DUPLICATE_SCORE:-0.92}
@@ -185,6 +193,7 @@ services:
       SPRING_DATA_REDIS_PORT: ${SPRING_DATA_REDIS_PORT:-6379}
       SPRING_DATA_REDIS_PASSWORD: ${SPRING_DATA_REDIS_PASSWORD:-}
       SPRING_DATA_REDIS_DATABASE: ${RAG_SPRING_DATA_REDIS_DATABASE:-0}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
       RAG_CHUNK_SIZE: ${RAG_CHUNK_SIZE:-512}
       RAG_CHUNK_OVERLAP: ${RAG_CHUNK_OVERLAP:-80}
       RAG_HYBRID_DENSE_WEIGHT: ${RAG_HYBRID_DENSE_WEIGHT:-0.65}
@@ -219,6 +228,7 @@ services:
       SPRING_DATASOURCE_USERNAME: ${PROMPT_SPRING_DATASOURCE_USERNAME:-root}
       SPRING_DATASOURCE_PASSWORD: ${PROMPT_SPRING_DATASOURCE_PASSWORD:-agent_root}
       SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
     ports:
       - "8089:8089"
     depends_on:
@@ -237,6 +247,7 @@ services:
       AGENT_SPRING_DATASOURCE_PASSWORD: agent_root
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
     ports:
       - "8085:8085"
     depends_on:
@@ -255,6 +266,7 @@ services:
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
       DASHSCOPE_IMAGE_BASE_URL: ${DASHSCOPE_IMAGE_BASE_URL:-https://dashscope.aliyuncs.com/api/v1}
       QWEN_IMAGE_MODEL: ${QWEN_IMAGE_MODEL:-qwen-image-2.0-pro}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
     ports:
       - "8086:8086"
 
@@ -264,6 +276,8 @@ services:
       dockerfile: Dockerfile.service
       args:
         SERVICE: model-service
+    environment:
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
     ports:
       - "8087:8087"
 

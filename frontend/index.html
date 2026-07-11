@@ -10,6 +10,13 @@
     <main class="shell">
       <aside class="sidebar">
         <h1>AI Agent 平台</h1>
+        <section class="auth-card">
+          <div class="auth-card-head">
+            <strong id="auth-user-name">未登录</strong>
+            <span id="auth-user-meta">请先登录</span>
+          </div>
+          <button id="logout-button" class="secondary-button sidebar-button" type="button" hidden>退出登录</button>
+        </section>
         <button class="nav active" data-view="chat">对话</button>
         <button class="nav" data-view="knowledge">知识库</button>
         <button class="nav" data-view="prompt">Prompt</button>
@@ -24,8 +31,54 @@
             <p class="eyebrow">Enterprise Agent Console</p>
             <h2 id="view-title">对话与 Agent 执行台</h2>
           </div>
-          <span id="service-status" class="status">Local Demo</span>
+          <div class="header-actions">
+            <span id="auth-banner" class="subtle-text">未登录</span>
+            <span id="service-status" class="status">Local Demo</span>
+          </div>
         </header>
+
+        <section id="auth-panel" class="auth-panel" hidden>
+          <div class="auth-layout">
+            <div class="auth-copy">
+              <p class="eyebrow">User Access</p>
+              <h3>登录后使用控制台</h3>
+              <p id="auth-description" class="auth-description">登录后可访问对话、知识库、长期记忆和评测工具。</p>
+            </div>
+            <div class="auth-surface">
+              <div class="auth-tabs">
+                <button id="show-login" class="auth-tab active" type="button">登录</button>
+                <button id="show-register" class="auth-tab" type="button">注册</button>
+              </div>
+              <p id="auth-feedback" class="auth-feedback">请输入账号信息。</p>
+              <form id="login-form" class="tool-form auth-form">
+                <label>
+                  用户名
+                  <input id="login-username" autocomplete="username" />
+                </label>
+                <label>
+                  密码
+                  <input id="login-password" type="password" autocomplete="current-password" />
+                </label>
+                <button type="submit">登录</button>
+              </form>
+              <form id="register-form" class="tool-form auth-form" hidden>
+                <label>
+                  用户名
+                  <input id="register-username" autocomplete="username" />
+                </label>
+                <label>
+                  显示名称
+                  <input id="register-display-name" autocomplete="name" />
+                </label>
+                <label>
+                  密码
+                  <input id="register-password" type="password" autocomplete="new-password" />
+                </label>
+                <button type="submit">注册</button>
+              </form>
+            </div>
+          </div>
+        </section>
 
         <section class="panel active" data-panel="chat">
           <div id="messages" class="messages"></div>

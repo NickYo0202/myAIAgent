@@ -88,10 +88,11 @@ def weather(payload: Dict[str, Any]) -> dict:
 
 def knowledge_search(payload: Dict[str, Any]) -> dict:
     query = payload.get("query", "")
-    base_url = str(payload.get("rag_base_url") or os.getenv("RAG_BASE_URL", "http://rag-service:8083/api/rag")).rstrip("/")
+    base_url = str(os.getenv("RAG_BASE_URL", "http://rag-service:8083/api/rag")).rstrip("/")
+    auth_token = str(payload.get("auth_token") or "").strip()
     started = time.monotonic()
     try:
-        body = _post_json(f"{base_url}/query", {"question": query, "topK": int(payload.get("topK", 5))}, timeout=5)
+        body = _post_json(f"{base_url}/query", {"question": query, "topK": int(payload.get("topK", 5))}, timeout=5, auth_token=auth_token)
         if body.get("code") not in (0, None):
             raise ToolExecutionError("RAG_UNAVAILABLE", str(body.get("message") or "RAG 查询失败。"), retryable=True)
         data = body.get("data", body)
@@ -107,11 +108,14 @@ def knowledge_search(payload: Dict[str, Any]) -> dict:
         raise ToolExecutionError("RAG_UNAVAILABLE", str(exc), retryable=True, duration_ms=duration_ms) from exc
 
 
-def _post_json(url: str, payload: Dict[str, Any], timeout: int) -> dict:
+def _post_json(url: str, payload: Dict[str, Any], timeout: int, auth_token: str = "") -> dict:
+    headers = {"Content-Type": "application/json"}
+    if auth_token:
+        headers["Authorization"] = auth_token if auth_token.lower().startswith("bearer ") else f"Bearer {auth_token}"
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
@@ -182,7 +186,6 @@ TOOL_REGISTRY = {
             "properties": {
                 "query": {"type": "string", "description": "知识库检索问题。"},
                 "topK": {"type": "integer", "description": "返回来源数量。"},
-                "rag_base_url": {"type": "string", "description": "内部测试用 RAG 地址。"},
             },
             "required": ["query"],
         },

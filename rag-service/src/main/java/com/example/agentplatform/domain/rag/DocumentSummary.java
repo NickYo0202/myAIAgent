@@ -16,5 +16,14 @@ import org.springframework.web.bind.annotation.*;
 import java.time.Instant;
 import java.util.*;
 
-public record DocumentSummary(String documentId, String name, String contentType, int chunkCount, Instant createTime) {
+public record DocumentSummary(String documentId, String name, String contentType, int chunkCount, Instant createTime,
+                              String ownerUserId, String visibility) {
+    public DocumentSummary(String documentId, String name, String contentType, int chunkCount, Instant createTime) {
+        this(documentId, name, contentType, chunkCount, createTime, "legacy-user", "PRIVATE");
+    }
+
+    public DocumentSummary {
+        ownerUserId = ownerUserId == null || ownerUserId.isBlank() ? "legacy-user" : ownerUserId.trim();
+        visibility = visibility == null || visibility.isBlank() ? "PRIVATE" : visibility.trim().toUpperCase(Locale.ROOT);
+    }
 }

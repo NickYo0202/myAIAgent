@@ -1,2 +1,6 @@
 server:
   port: 8087
+
+auth:
+  jwt:
+    secret: ${AUTH_JWT_SECRET:}

@@ -52,7 +52,9 @@ public class RagMysql {
                             stringColumn(row, "name"),
                             stringColumn(row, "content_type"),
                             intColumn(row, "chunk_count"),
-                            instantColumn(row, "create_time")
+                            instantColumn(row, "create_time"),
+                            stringColumn(row, "owner_user_id"),
+                            stringColumn(row, "visibility")
                     ))
                     .toList();
         } catch (Exception exception) {
@@ -64,7 +66,7 @@ public class RagMysql {
         try {
             mapper.deleteDocuments();
             List<RagDocumentRow> rows = documents.stream()
-                    .map(document -> new RagDocumentRow(document.documentId(), document.name(), document.contentType(), document.chunkCount(), Timestamp.from(document.createTime())))
+                    .map(document -> new RagDocumentRow(document.documentId(), document.name(), document.contentType(), document.chunkCount(), document.ownerUserId(), document.visibility(), Timestamp.from(document.createTime())))
                     .toList();
             if (!rows.isEmpty()) {
                 mapper.insertDocuments(rows);
@@ -92,7 +94,9 @@ public class RagMysql {
                             readMap(stringColumn(row, "metadata")),
                             stringColumn(row, "vector_id"),
                             stringColumn(row, "sparse_vector_id"),
-                            0
+                            0,
+                            stringColumn(row, "owner_user_id"),
+                            stringColumn(row, "visibility")
                     ))
                     .toList();
         } catch (Exception exception) {
@@ -121,6 +125,8 @@ public class RagMysql {
                             chunk.tokenCount(),
                             chunk.source(),
                             writeJson(chunk.tags()),
+                            chunk.ownerUserId(),
+                            chunk.visibility(),
                             now
                     ))
                     .toList();
@@ -132,11 +138,11 @@ public class RagMysql {
         }
     }
 
-    public RagEvalDataset createDataset(String kbId, String name, String description, List<RagEvalQuestion> questions) {
+    public RagEvalDataset createDataset(String ownerUserId, String kbId, String name, String description, List<RagEvalQuestion> questions) {
         String datasetId = UUID.randomUUID().toString();
         Instant now = Instant.now();
         try {
-            mapper.insertDataset(new RagEvalDatasetRow(datasetId, kbId, name, description, Timestamp.from(now)));
+            mapper.insertDataset(new RagEvalDatasetRow(datasetId, kbId, name, description, ownerUserId, Timestamp.from(now)));
             List<RagEvalQuestionRow> rows = questions.stream()
                     .map(question -> new RagEvalQuestionRow(
                             UUID.randomUUID().toString(),
@@ -153,7 +159,7 @@ public class RagMysql {
             if (!rows.isEmpty()) {
                 mapper.insertQuestions(rows);
             }
-            return new RagEvalDataset(datasetId, kbId, name, description, now, questions.size());
+            return new RagEvalDataset(datasetId, kbId, name, description, now, questions.size(), ownerUserId);
         } catch (Exception exception) {
             throw new IllegalStateException("创建 RAG 评测集失败：" + exception.getMessage(), exception);
         }
@@ -168,7 +174,8 @@ public class RagMysql {
                             stringColumn(row, "name"),
                             stringColumn(row, "description"),
                             instantColumn(row, "create_time"),
-                            intColumn(row, "question_count")
+                            intColumn(row, "question_count"),
+                            stringColumn(row, "owner_user_id")
                     ))
                     .toList();
         } catch (Exception exception) {
@@ -193,8 +200,8 @@ public class RagMysql {
         }
     }
 
-    public RagEvalQuestion addQuestion(String datasetId, RagEvalQuestion question) {
-        ensureDatasetExists(datasetId);
+    public RagEvalQuestion addQuestion(String ownerUserId, String datasetId, RagEvalQuestion question) {
+        ensureDatasetExists(ownerUserId, datasetId);
         validateQuestion(question);
         String questionId = question.questionId() == null || question.questionId().isBlank() ? UUID.randomUUID().toString() : question.questionId();
         Instant now = Instant.now();
@@ -217,8 +224,8 @@ public class RagMysql {
         }
     }
 
-    public RagEvalQuestion updateQuestion(String datasetId, String questionId, RagEvalQuestion question) {
-        ensureDatasetExists(datasetId);
+    public RagEvalQuestion updateQuestion(String ownerUserId, String datasetId, String questionId, RagEvalQuestion question) {
+        ensureDatasetExists(ownerUserId, datasetId);
         validateQuestion(question);
         RagEvalQuestion updated = new RagEvalQuestion(questionId, question.question(), question.expectedChunkIds(), question.answerKeywords(), question.expectedAnswer(), question.category());
         try {
@@ -242,8 +249,8 @@ public class RagMysql {
         }
     }
 
-    public void deleteQuestion(String datasetId, String questionId) {
-        ensureDatasetExists(datasetId);
+    public void deleteQuestion(String ownerUserId, String datasetId, String questionId) {
+        ensureDatasetExists(ownerUserId, datasetId);
         try {
             int rows = mapper.deleteQuestion(datasetId, questionId);
             if (rows == 0) {
@@ -256,12 +263,12 @@ public class RagMysql {
         }
     }
 
-    public RagEvalRun createRun(String datasetId, String kbId, String name, Map<String, Object> config) {
+    public RagEvalRun createRun(String ownerUserId, String datasetId, String kbId, String name, Map<String, Object> config) {
         String runId = UUID.randomUUID().toString();
         Instant now = Instant.now();
         try {
-            mapper.insertRun(new RagEvalRunRow(runId, datasetId, kbId, name, "RUNNING", writeJson(config), "{}", Timestamp.from(now), Timestamp.from(now), null));
-            return new RagEvalRun(runId, datasetId, kbId, name, "RUNNING", now, now, now, Map.of());
+            mapper.insertRun(new RagEvalRunRow(runId, datasetId, kbId, name, "RUNNING", writeJson(config), "{}", ownerUserId, Timestamp.from(now), Timestamp.from(now), null));
+            return new RagEvalRun(runId, datasetId, kbId, name, "RUNNING", now, now, now, Map.of(), ownerUserId);
         } catch (Exception exception) {
             throw new IllegalStateException("创建 RAG 评测运行失败：" + exception.getMessage(), exception);
         }
@@ -361,7 +368,8 @@ public class RagMysql {
                 instantColumn(row, "create_time"),
                 instantColumn(row, "start_time"),
                 instantColumn(row, "end_time"),
-                readMap(stringColumn(row, "metrics"))
+                readMap(stringColumn(row, "metrics")),
+                stringColumn(row, "owner_user_id")
         );
     }
 
@@ -392,12 +400,12 @@ public class RagMysql {
         }
     }
 
-    private void ensureDatasetExists(String datasetId) {
+    private void ensureDatasetExists(String ownerUserId, String datasetId) {
         if (datasetId == null || datasetId.isBlank()) {
             throw new IllegalArgumentException("评测集不存在。");
         }
         try {
-            if (mapper.datasetCount(datasetId) <= 0) {
+            if (mapper.datasetCount(datasetId, ownerUserId) <= 0) {
                 throw new IllegalArgumentException("评测集不存在。");
             }
         } catch (IllegalArgumentException exception) {
@@ -415,9 +423,15 @@ public class RagMysql {
             mapper.createEvalQuestionTable();
             mapper.createEvalRunTable();
             mapper.createEvalRunItemTable();
+            addDocumentColumnIfMissing("owner_user_id", "VARCHAR(128) NOT NULL DEFAULT 'legacy-user'");
+            addDocumentColumnIfMissing("visibility", "VARCHAR(32) NOT NULL DEFAULT 'PRIVATE'");
             addChunkColumnIfMissing("page", "INT DEFAULT 0");
             addChunkColumnIfMissing("source", "VARCHAR(512)");
             addChunkColumnIfMissing("tags", "JSON");
+            addChunkColumnIfMissing("owner_user_id", "VARCHAR(128) NOT NULL DEFAULT 'legacy-user'");
+            addChunkColumnIfMissing("visibility", "VARCHAR(32) NOT NULL DEFAULT 'PRIVATE'");
+            addEvalDatasetColumnIfMissing("owner_user_id", "VARCHAR(128) NOT NULL DEFAULT 'legacy-user'");
+            addEvalRunColumnIfMissing("owner_user_id", "VARCHAR(128) NOT NULL DEFAULT 'legacy-user'");
             addEvalQuestionColumnIfMissing("expected_answer", "TEXT");
             addEvalQuestionColumnIfMissing("category", "VARCHAR(128)");
         } catch (Exception exception) {
@@ -428,6 +442,36 @@ public class RagMysql {
     private void addChunkColumnIfMissing(String column, String definition) {
         try {
             mapper.addChunkColumnIfMissing(column, definition);
+        } catch (Exception exception) {
+            if (!isDuplicateColumn(exception)) {
+                throw exception;
+            }
+        }
+    }
+
+    private void addDocumentColumnIfMissing(String column, String definition) {
+        try {
+            mapper.addDocumentColumnIfMissing(column, definition);
+        } catch (Exception exception) {
+            if (!isDuplicateColumn(exception)) {
+                throw exception;
+            }
+        }
+    }
+
+    private void addEvalDatasetColumnIfMissing(String column, String definition) {
+        try {
+            mapper.addEvalDatasetColumnIfMissing(column, definition);
+        } catch (Exception exception) {
+            if (!isDuplicateColumn(exception)) {
+                throw exception;
+            }
+        }
+    }
+
+    private void addEvalRunColumnIfMissing(String column, String definition) {
+        try {
+            mapper.addEvalRunColumnIfMissing(column, definition);
         } catch (Exception exception) {
             if (!isDuplicateColumn(exception)) {
                 throw exception;

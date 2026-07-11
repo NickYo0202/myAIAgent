@@ -291,7 +291,12 @@ public class LongTermMemoryService {
     }
 
     public void captureAfterChat(ChatSession session, String userMessageId, String userContent, String assistantAnswer) {
-        if (!properties.enabled() || !settings(properties.defaultUserId()).enableWrite() || userContent == null || userContent.isBlank()) {
+        captureAfterChat(session, userMessageId, userContent, assistantAnswer, session == null ? null : session.userId());
+    }
+
+    public void captureAfterChat(ChatSession session, String userMessageId, String userContent, String assistantAnswer, String userId) {
+        String owner = resolveUserId(userId);
+        if (!properties.enabled() || !settings(owner).enableWrite() || userContent == null || userContent.isBlank()) {
             return;
         }
         if (isExplicitSave(userContent)) {
@@ -299,7 +304,7 @@ public class LongTermMemoryService {
                 extractor.extract(userContent, assistantAnswer, session == null ? "" : session.summary(), true)
                         .filter(MemoryCandidate::shouldSave)
                         .ifPresent(candidate -> {
-                            LongTermMemoryRecord pending = saveCandidatePending(candidate.withSource(session == null ? null : session.id(), userMessageId, "chat_explicit"), properties.defaultUserId());
+                            LongTermMemoryRecord pending = saveCandidatePending(candidate.withSource(session == null ? null : session.id(), userMessageId, "chat_explicit"), owner);
                             if ("PENDING_VECTOR".equals(pending.status())) {
                                 submitAsync("explicit-vectorize", () -> vectorizePending(pending));
                             }
@@ -313,7 +318,7 @@ public class LongTermMemoryService {
             try {
                 extractor.extract(userContent, assistantAnswer, session == null ? "" : session.summary(), false)
                         .filter(MemoryCandidate::shouldSave)
-                        .ifPresent(candidate -> saveCandidate(candidate.withSource(session == null ? null : session.id(), userMessageId, "chat_async"), properties.defaultUserId()));
+                        .ifPresent(candidate -> saveCandidate(candidate.withSource(session == null ? null : session.id(), userMessageId, "chat_async"), owner));
             } catch (Exception exception) {
                 log.warn("Async long-term memory extraction failed: {}", summarizeException(exception));
             }
@@ -487,7 +492,10 @@ public class LongTermMemoryService {
     }
 
     private String resolveUserId(String userId) {
-        return userId == null || userId.isBlank() ? properties.defaultUserId() : userId.trim();
+        if (userId == null || userId.isBlank()) {
+            throw new IllegalArgumentException("用户身份不能为空");
+        }
+        return userId.trim();
     }
 
     private int estimateTokens(String text) {

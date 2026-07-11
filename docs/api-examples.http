@@ -1,59 +1,207 @@
-### Create chat session
-POST http://localhost:8082/api/chat/session
+@host = http://localhost
+@frontend = {{host}}:8080
+@auth = {{host}}:8081
+@chat = {{host}}:8082
+@rag = {{host}}:8083
+@agent = {{host}}:8085
+@image = {{host}}:8086
+@model = {{host}}:8087
+
+# 先调用 register/login，将返回值填入下面变量。
+@accessToken = replace-with-access-token
+@refreshToken = replace-with-refresh-token
+
+# 这些 ID 由业务接口创建或返回后再回填。
+@sessionId = replace-with-chat-session-id
+@streamId = replace-with-chat-stream-id
+@runId = replace-with-agent-run-id
+@memoryId = 1
+@documentId = replace-with-document-id
+@datasetId = replace-with-dataset-id
+@questionId = replace-with-question-id
+@evalRunId = replace-with-eval-run-id
+@templateId = replace-with-template-id
+@versionId = replace-with-version-id
+@adminUserId = replace-with-target-user-id
+
+### Register user
+POST {{auth}}/api/auth/register
 Content-Type: application/json
 
-{"title":"demo"}
+{"username":"alice","password":"Password123!","displayName":"Alice"}
+
+### Login user
+POST {{auth}}/api/auth/login
+Content-Type: application/json
+
+{"username":"alice","password":"Password123!"}
+
+### Current user
+GET {{auth}}/api/auth/me
+Authorization: Bearer {{accessToken}}
+
+### Refresh access token
+POST {{auth}}/api/auth/refresh
+Content-Type: application/json
+
+{"refreshToken":"{{refreshToken}}"}
+
+### Logout refresh session
+POST {{auth}}/api/auth/logout
+Content-Type: application/json
+
+{"refreshToken":"{{refreshToken}}"}
+
+### Update current user profile
+PUT {{auth}}/api/users/me
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"displayName":"Alice Chen"}
+
+### Change current user password
+PUT {{auth}}/api/users/me/password
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"oldPassword":"Password123!","newPassword":"NewPassword456!"}
+
+### Create chat session
+POST {{chat}}/api/chat/session
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"title":"产品咨询"}
+
+### Read chat session state
+GET {{chat}}/api/chat/session/{{sessionId}}/state
+Authorization: Bearer {{accessToken}}
 
 ### Send chat message
-POST http://localhost:8082/api/chat/send
+POST {{chat}}/api/chat/send
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
-{"sessionId":"demo-session","content":"介绍一下平台能力","model":"deepseek"}
+{"sessionId":"{{sessionId}}","content":"介绍一下平台能力","model":"deepseek"}
 
 ### Stream chat
-GET http://localhost:8082/api/chat/stream?sessionId=demo-session&content=hello&model=deepseek
+POST {{chat}}/api/chat/stream
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+Accept: text/event-stream
+
+{"sessionId":"{{sessionId}}","content":"请概述当前知识库能力","model":"deepseek","streamId":"{{streamId}}"}
+
+### Replay chat stream after reconnect
+POST {{chat}}/api/chat/stream
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+Accept: text/event-stream
+
+{"sessionId":"{{sessionId}}","content":"请概述当前知识库能力","model":"deepseek","streamId":"{{streamId}}","lastEventId":12}
+
+### Cancel chat stream
+POST {{chat}}/api/chat/stream/{{streamId}}/cancel
+Authorization: Bearer {{accessToken}}
+
+### List long-term memories
+GET {{chat}}/api/memory/list
+Authorization: Bearer {{accessToken}}
+
+### Save long-term memory
+POST {{chat}}/api/memory/save
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"sessionId":"{{sessionId}}","content":"我偏好中文回复","memoryType":"PREFERENCE","importanceScore":0.92}
+
+### Search long-term memory
+POST {{chat}}/api/memory/search
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"query":"语言偏好","topK":5}
+
+### Update long-term memory settings
+POST {{chat}}/api/memory/settings
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"enableMemoryWrite":true,"enableMemoryRecall":true}
+
+### Long-term memory metrics
+GET {{chat}}/api/memory/metrics
+Authorization: Bearer {{accessToken}}
+
+### Query long-term memory logs
+GET {{chat}}/api/memory/logs?memoryId={{memoryId}}
+Authorization: Bearer {{accessToken}}
+
+### Run long-term memory lifecycle cleanup
+POST {{chat}}/api/memory/lifecycle/run
+Authorization: Bearer {{accessToken}}
+
+### Delete a long-term memory
+DELETE {{chat}}/api/memory/{{memoryId}}
+Authorization: Bearer {{accessToken}}
 
 ### Execute Python agent through Java service
-POST http://localhost:8085/api/agents/execute
+POST {{agent}}/api/agents/execute
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
-{"input":"上海天气怎么样，顺便计算 12 * 8","mode":"plan_execute","context":{"city":"上海"},"userId":"demo-user","sessionId":"frontend-demo","runId":"agent-run-demo-1"}
+{"input":"上海天气怎么样，顺便计算 12 * 8","mode":"plan_execute","context":{"city":"上海"},"sessionId":"{{sessionId}}","runId":"{{runId}}"}
 
 ### Stream agent function calling through Java service
-POST http://localhost:8085/api/agents/stream
+POST {{agent}}/api/agents/stream
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
+Accept: text/event-stream
 
-{"input":"上海天气怎么样，顺便计算 12 * 8","mode":"plan_execute","context":{"city":"上海"},"userId":"demo-user","sessionId":"frontend-demo","runId":"agent-run-demo-2"}
+{"input":"查询企业知识库里的报销制度","mode":"plan_execute","context":{"scene":"expense"},"sessionId":"{{sessionId}}","runId":"{{runId}}"}
+
+### Replay agent stream after reconnect
+POST {{agent}}/api/agents/stream
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+Accept: text/event-stream
+
+{"input":"查询企业知识库里的报销制度","mode":"plan_execute","context":{"scene":"expense"},"sessionId":"{{sessionId}}","runId":"{{runId}}","lastEventId":8}
 
 ### List OpenAI-compatible agent tools
-GET http://localhost:8085/api/agents/tools
+GET {{agent}}/api/agents/tools
+Authorization: Bearer {{accessToken}}
+
+### Query current user agent runs
+GET {{agent}}/api/agents/runs
+Authorization: Bearer {{accessToken}}
 
 ### Query agent run tool history
-GET http://localhost:8085/api/agents/runs/agent-run-demo-1
+GET {{agent}}/api/agents/runs/{{runId}}
+Authorization: Bearer {{accessToken}}
 
 ### Query agent session runs
-GET http://localhost:8085/api/agents/sessions/frontend-demo/runs
-
-### Query agent user runs
-GET http://localhost:8085/api/agents/users/demo-user/runs
+GET {{agent}}/api/agents/sessions/{{sessionId}}/runs
+Authorization: Bearer {{accessToken}}
 
 ### Cancel streaming agent run
-POST http://localhost:8085/api/agents/stream/agent-run-demo-2/cancel
+POST {{agent}}/api/agents/stream/{{runId}}/cancel
+Authorization: Bearer {{accessToken}}
 
-### Execute Python agent directly
-POST http://localhost:8100/agent/execute
-Content-Type: application/json
-
-{"input":"查询企业知识库里的报销制度","mode":"react","context":{},"userId":"demo-user","sessionId":"frontend-demo"}
+### Admin only: query another user's agent runs
+GET {{agent}}/api/admin/agents/users/{{adminUserId}}/runs
+Authorization: Bearer {{accessToken}}
 
 ### Ingest knowledge text
-POST http://localhost:8083/api/rag/documents
+POST {{rag}}/api/rag/documents
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
 {"name":"产品说明.md","content":"AI Agent 平台知识库支持 PDF、DOCX、TXT、Markdown 上传，文档解析，切片，语义检索，重排和带引用回答。"}
 
 ### Upload knowledge file
-POST http://localhost:8083/api/rag/documents/upload
+POST {{rag}}/api/rag/documents/upload
+Authorization: Bearer {{accessToken}}
 Content-Type: multipart/form-data; boundary=boundary
 
 --boundary
@@ -64,28 +212,69 @@ AI Agent 平台知识库支持文件上传、解析、切片、检索和引用�
 --boundary--
 
 ### List knowledge documents
-GET http://localhost:8083/api/rag/documents
+GET {{rag}}/api/rag/documents
+Authorization: Bearer {{accessToken}}
+
+### Delete knowledge document
+DELETE {{rag}}/api/rag/documents/{{documentId}}
+Authorization: Bearer {{accessToken}}
+
+### Retrieve knowledge chunks
+POST {{rag}}/api/rag/retrieve
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"kbId":"default","sessionId":"{{sessionId}}","originalQuery":"平台知识库支持哪些能力？","rewrittenQuery":"平台知识库支持哪些能力？","vectorTopN":20,"keywordTopN":20,"finalTopK":5}
+
+### Rerank retrieved chunks
+POST {{rag}}/api/rag/rerank
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"query":"平台知识库支持哪些能力？","chunks":[],"finalTopK":5}
+
+### Compress retrieved chunks
+POST {{rag}}/api/rag/compress
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"query":"平台知识库支持哪些能力？","chunks":[]}
 
 ### Query knowledge base
-POST http://localhost:8083/api/rag/query
+POST {{rag}}/api/rag/query
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
 {"question":"平台知识库支持哪些能力？","topK":5}
 
 ### Create RAG evaluation dataset
-POST http://localhost:8083/api/rag/eval/datasets
+POST {{rag}}/api/rag/eval/datasets
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
 {"kbId":"default","name":"RAG 回归评测集","description":"核心检索与回答质量样例","questions":[{"question":"平台知识库支持哪些能力？","expectedChunkIds":["chunk-1"],"expectedAnswer":"支持上传、解析、切片、检索和引用回答。","answerKeywords":["上传","检索","引用回答"],"category":"capability"}]}
 
+### List RAG evaluation datasets
+GET {{rag}}/api/rag/eval/datasets
+Authorization: Bearer {{accessToken}}
+
 ### Upload RAG evaluation dataset
-POST http://localhost:8083/api/rag/eval/datasets/upload
+POST {{rag}}/api/rag/eval/datasets/upload
+Authorization: Bearer {{accessToken}}
 Content-Type: multipart/form-data; boundary=boundary
 
+--boundary
+Content-Disposition: form-data; name="kbId"
+
+default
 --boundary
 Content-Disposition: form-data; name="name"
 
 RAG CSV 评测集
+--boundary
+Content-Disposition: form-data; name="description"
+
+核心检索样例
 --boundary
 Content-Disposition: form-data; name="file"; filename="rag-eval.csv"
 Content-Type: text/csv
@@ -94,50 +283,110 @@ question,expected_chunk_ids,expected_answer,answer_keywords,category
 平台知识库支持哪些能力？,chunk-1,支持上传、解析、切片、检索和引用回答。,上传;检索;引用回答,capability
 --boundary--
 
-### Start RAG evaluation run
-POST http://localhost:8083/api/rag/eval/runs
-Content-Type: application/json
-
-{"datasetId":"replace-with-dataset-id","kbId":"default","name":"RAG 回归运行","vectorTopN":20,"keywordTopN":20,"finalTopK":5,"formal":false}
+### List dataset questions
+GET {{rag}}/api/rag/eval/datasets/{{datasetId}}/questions
+Authorization: Bearer {{accessToken}}
 
 ### Add RAG evaluation question
-POST http://localhost:8083/api/rag/eval/datasets/replace-with-dataset-id/questions
+POST {{rag}}/api/rag/eval/datasets/{{datasetId}}/questions
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
 {"question":"候选人的项目经历有哪些？","expectedChunkIds":["chunk-1"],"expectedAnswer":"Nova-Market","answerKeywords":["Nova-Market"],"category":"project"}
 
 ### Update RAG evaluation question
-PUT http://localhost:8083/api/rag/eval/datasets/replace-with-dataset-id/questions/replace-with-question-id
+PUT {{rag}}/api/rag/eval/datasets/{{datasetId}}/questions/{{questionId}}
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
 {"question":"候选人的最新项目是什么？","expectedChunkIds":["chunk-1"],"expectedAnswer":"Nova-Market","answerKeywords":["Nova-Market"],"category":"project"}
 
 ### Delete RAG evaluation question
-DELETE http://localhost:8083/api/rag/eval/datasets/replace-with-dataset-id/questions/replace-with-question-id
+DELETE {{rag}}/api/rag/eval/datasets/{{datasetId}}/questions/{{questionId}}
+Authorization: Bearer {{accessToken}}
+
+### Start RAG evaluation run
+POST {{rag}}/api/rag/eval/runs
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"datasetId":"{{datasetId}}","kbId":"default","name":"RAG 回归运行","vectorTopN":20,"keywordTopN":20,"finalTopK":5,"formal":false}
 
 ### List RAG evaluation runs
-GET http://localhost:8083/api/rag/eval/runs
+GET {{rag}}/api/rag/eval/runs
+Authorization: Bearer {{accessToken}}
 
 ### Get RAG evaluation run
-GET http://localhost:8083/api/rag/eval/runs/replace-with-run-id
+GET {{rag}}/api/rag/eval/runs/{{evalRunId}}
+Authorization: Bearer {{accessToken}}
 
 ### List RAG evaluation run items
-GET http://localhost:8083/api/rag/eval/runs/replace-with-run-id/items
+GET {{rag}}/api/rag/eval/runs/{{evalRunId}}/items
+Authorization: Bearer {{accessToken}}
 
 ### Compare two RAG evaluation runs
-GET http://localhost:8083/api/rag/eval/runs/compare?leftRunId=replace-with-left-run-id&rightRunId=replace-with-right-run-id
+GET {{rag}}/api/rag/eval/runs/compare?leftRunId={{evalRunId}}&rightRunId=replace-with-right-run-id
+Authorization: Bearer {{accessToken}}
 
 ### RAG evaluation trends
-GET http://localhost:8083/api/rag/eval/trends?datasetId=replace-with-dataset-id&limit=10
+GET {{rag}}/api/rag/eval/trends?datasetId={{datasetId}}&limit=10
+Authorization: Bearer {{accessToken}}
 
-### List long-term memories
-GET http://localhost:8082/api/memory/list
+### Prompt templates
+GET {{frontend}}/api/prompts/templates?scene=chat
+Authorization: Bearer {{accessToken}}
 
-### Long-term memory metrics
-GET http://localhost:8082/api/memory/metrics
+### Create prompt template
+POST {{frontend}}/api/prompts/templates
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
 
-### Run long-term memory lifecycle cleanup
-POST http://localhost:8082/api/memory/lifecycle/run
+{"scene":"chat","name":"客服问答模板","description":"客服统一回复模板","content":"你是企业客服助手。请结合资料回答：{{question}}","variables":["question"]}
 
-### Query long-term memory logs
-GET http://localhost:8082/api/memory/logs?memoryId=1
+### Prompt template detail
+GET {{frontend}}/api/prompts/templates/{{templateId}}
+Authorization: Bearer {{accessToken}}
+
+### Add prompt template version
+POST {{frontend}}/api/prompts/templates/{{templateId}}/versions
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"content":"你是企业客服助手。请优先引用知识库，再回答：{{question}}","variables":["question"]}
+
+### Activate prompt template version
+POST {{frontend}}/api/prompts/templates/{{templateId}}/versions/{{versionId}}/activate
+Authorization: Bearer {{accessToken}}
+
+### Render prompt
+POST {{frontend}}/api/prompts/render
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"scene":"chat","templateId":"{{templateId}}","variables":{"question":"如何重置密码？"},"caller":"docs-example"}
+
+### Prompt call logs
+GET {{frontend}}/api/prompts/call-logs?templateId={{templateId}}
+Authorization: Bearer {{accessToken}}
+
+### Admin only: prompt templates by user
+GET {{frontend}}/api/admin/prompts/users/{{adminUserId}}/templates?scene=chat
+Authorization: Bearer {{accessToken}}
+
+### Generate image
+POST {{image}}/api/images/generate
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"prompt":"生成一张企业知识库控制台插画","style":"clean","width":1328,"height":1328}
+
+### List available models
+GET {{model}}/api/models
+Authorization: Bearer {{accessToken}}
+
+### Route model for a scene
+POST {{model}}/api/models/route
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"scene":"daily-chat"}

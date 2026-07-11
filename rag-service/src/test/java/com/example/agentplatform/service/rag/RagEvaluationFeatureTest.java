@@ -288,6 +288,31 @@ class RagEvaluationFeatureTest {
     }
 
     @Test
+    void evalCatalogIsolatesDatasetsRunsAndTrendsByOwner() {
+        EvalCatalog catalog = EvalCatalog.fromEnv(null);
+        RagEvalDataset userADataset = catalog.createDataset("user-a", "default", "A 评测", "", List.of(
+                new RagEvalQuestion("A 问题", List.of("a1"), List.of("AlphaOnly"))
+        ));
+        RagEvalDataset userBDataset = catalog.createDataset("user-b", "default", "B 评测", "", List.of(
+                new RagEvalQuestion("B 问题", List.of("b1"), List.of("BetaOnly"))
+        ));
+
+        assertEquals(List.of(userADataset.datasetId()), catalog.datasets("user-a").stream().map(RagEvalDataset::datasetId).toList());
+        assertEquals(List.of(userBDataset.datasetId()), catalog.datasets("user-b").stream().map(RagEvalDataset::datasetId).toList());
+        assertThrows(IllegalArgumentException.class, () -> catalog.questions("user-a", userBDataset.datasetId()));
+
+        RagEvalRun userARun = catalog.createRun("user-a", userADataset.datasetId(), "default", "A run", Map.of());
+        RagEvalRun userBRun = catalog.createRun("user-b", userBDataset.datasetId(), "default", "B run", Map.of());
+        catalog.completeRun(userARun.runId(), new RagEvaluationResult(1, 1.0, 1.0, 1.0, List.of(), 1.0, 1.0, 1.0, 1.0, 0.0, 0.0), List.of());
+        catalog.completeRun(userBRun.runId(), new RagEvaluationResult(1, 1.0, 1.0, 1.0, List.of(), 1.0, 1.0, 1.0, 1.0, 0.0, 0.0), List.of());
+
+        assertEquals(List.of(userARun.runId()), catalog.runs("user-a").stream().map(RagEvalRun::runId).toList());
+        assertTrue(catalog.run("user-a", userBRun.runId()).isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> catalog.compareRuns("user-a", userARun.runId(), userBRun.runId()));
+        assertEquals(List.of(userARun.runId()), catalog.trends("user-a", null, 10).points().stream().map(RagEvalTrend.RagEvalTrendPoint::runId).toList());
+    }
+
+    @Test
     void evalCatalogQuestionCrudRejectsUnknownDatasetWithoutMysql() {
         EvalCatalog catalog = EvalCatalog.fromEnv(null);
 

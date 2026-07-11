@@ -13,9 +13,13 @@ import com.example.agentplatform.util.rag.vector.*;
 
 import org.junit.jupiter.api.Test;
 
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -87,6 +91,33 @@ class RagCoreTest {
         assertTrue(prompt.contains("你是企业知识库 RAG 助手"));
         assertTrue(prompt.contains("Nova-Market 是什么？"));
         assertTrue(prompt.contains("[resume.md:1] Nova-Market"));
+    }
+
+    @Test
+    void managedPromptRequestForwardsAuthorizationHeader() throws Exception {
+        AtomicReference<String> authorization = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/prompts/render", exchange -> {
+            authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            byte[] response = "{\"code\":0,\"message\":\"success\",\"data\":{\"renderedPrompt\":\"managed prompt\"}}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            KnowledgeChunk source = chunk("c1", "项目经历", "Nova-Market 负责商品检索和知识库问答");
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/api/prompts";
+            RagAnswerGenerator generator = new RagAnswerGenerator("llm", baseUrl);
+
+            String prompt = generator.ragPrompt("Nova-Market 是什么？", List.of(source), "Bearer test-token");
+
+            assertEquals("managed prompt", prompt);
+            assertEquals("Bearer test-token", authorization.get());
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
@@ -191,8 +222,47 @@ class RagCoreTest {
         assertTrue(cache.getRetrieve("default", "Redis 怎么设计", 20, 20, 5).isEmpty());
     }
 
+    @Test
+    void knowledgeBaseIsolatesDocumentsRetrieveAndDeleteByOwner() {
+        KnowledgeBase knowledgeBase = isolatedKnowledgeBase();
+        DocumentIngestResult userADoc = knowledgeBase.ingest(new DocumentSource("doc-a", "a.md", "text/plain",
+                "AlphaOnly 用户 A 的私有知识。", Instant.now()), "user-a");
+        DocumentIngestResult userBDoc = knowledgeBase.ingest(new DocumentSource("doc-b", "b.md", "text/plain",
+                "BetaOnly 用户 B 的私有知识。", Instant.now()), "user-b");
+
+        assertEquals(List.of(userADoc.documentId()), knowledgeBase.documents("user-a").stream().map(DocumentSummary::documentId).toList());
+        assertEquals(List.of(userBDoc.documentId()), knowledgeBase.documents("user-b").stream().map(DocumentSummary::documentId).toList());
+        assertTrue(knowledgeBase.allChunks("user-a").stream().allMatch(chunk -> chunk.ownerUserId().equals("user-a")));
+
+        List<ChunkHit> forgedUserIdHits = knowledgeBase.retrieve("user-a",
+                new RetrieveRequest("user-b", "default", null, "BetaOnly", "BetaOnly", 20, 20, 5));
+        assertTrue(forgedUserIdHits.stream().noneMatch(hit -> hit.docId().equals(userBDoc.documentId())));
+
+        assertThrows(IllegalArgumentException.class, () -> knowledgeBase.delete("user-a", userBDoc.documentId()));
+        knowledgeBase.delete("user-b", userBDoc.documentId());
+        assertTrue(knowledgeBase.documents("user-b").isEmpty());
+        assertEquals(List.of(userADoc.documentId()), knowledgeBase.documents("user-a").stream().map(DocumentSummary::documentId).toList());
+    }
+
     private KnowledgeChunk chunk(String id, String section, String content) {
         return new KnowledgeChunk(id, "doc-1", "default", "resume.md", "resume.md", section, 0, 1, content, List.of(), 10, Map.of(), id, "", 0);
+    }
+
+    private KnowledgeBase isolatedKnowledgeBase() {
+        return new KnowledgeBase(
+                new Chunker(),
+                new LocalEmbeddingModel(),
+                new InMemoryVectorStore(new SimpleReranker()),
+                DocumentCatalog.inMemory(),
+                ChunkCatalog.inMemory(),
+                EvalCatalog.fromEnv(null),
+                120,
+                0,
+                0.7,
+                0.3,
+                0.0,
+                new InMemoryRagRedisCache()
+        );
     }
 
     private ChunkHit hit(String id, double vectorScore, double keywordScore, double rerankScore) {

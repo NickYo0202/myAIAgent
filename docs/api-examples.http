@@ -77,12 +77,16 @@ Content-Type: application/json
 GET {{chat}}/api/chat/session/{{sessionId}}/state
 Authorization: Bearer {{accessToken}}
 
+### Read hot and archived messages with an exclusive cursor
+GET {{chat}}/api/chat/session/{{sessionId}}/messages?beforeSequence=120&limit=50
+Authorization: Bearer {{accessToken}}
+
 ### Send chat message
 POST {{chat}}/api/chat/send
 Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
-{"sessionId":"{{sessionId}}","content":"介绍一下平台能力","model":"deepseek"}
+{"sessionId":"{{sessionId}}","content":"介绍一下平台能力","model":"deepseek","clientMessageId":"{{$guid}}"}
 
 ### Stream chat
 POST {{chat}}/api/chat/stream
@@ -90,7 +94,7 @@ Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 Accept: text/event-stream
 
-{"sessionId":"{{sessionId}}","content":"请概述当前知识库能力","model":"deepseek","streamId":"{{streamId}}"}
+{"sessionId":"{{sessionId}}","content":"请概述当前知识库能力","model":"deepseek","streamId":"{{streamId}}","clientMessageId":"{{streamId}}"}
 
 ### Replay chat stream after reconnect
 POST {{chat}}/api/chat/stream

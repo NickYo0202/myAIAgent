@@ -127,11 +127,16 @@ API 鉴权行为：
 
 聊天流式输出使用模型原生 streaming：`POST /api/chat/stream` 会返回 `meta/token/metrics/error/done` SSE 事件。SSE replay buffer 使用 Redis Stream 保存短期事件，默认 TTL 30 分钟；客户端断线后可携带 `streamId + lastEventId` 重新请求补发缺失事件。Redis 不可用时，单实例会回退到进程内短期 buffer。
 
+对话数据以 MySQL 消息行为真相存储，按会话序号 Append Only 写入；仅流式生成中的助手消息允许通过 `content_revision` CAS 更新正文。Redis 缓存最近 20 条消息并用 MySQL 尾序号校验。流式正文按 250ms 或 1KB 完整快照刷盘，摘要任务通过 Redis Streams 异步消费，并由 MySQL 摘要水位补发。热表超过 500 条时保留 100 条，闲置 30 天时保留 20 条，其余已摘要终态消息迁入 `chat_message_archive`。
+
+摘要与归档后台任务默认关闭，便于安全切换新写路径。上线前先备份 MySQL 并短暂停止 `chat-service` 写流量，部署支持新表结构的版本后验证普通发送、流式发送和历史读取，再设置 `AGENT_CHAT_SUMMARY_ENABLED=true`；摘要水位稳定后再设置 `AGENT_CHAT_ARCHIVE_ENABLED=true`。新旧全量写实现不得同时运行，回滚版本也必须支持新表结构，不能恢复会删除并重插消息的旧实现。
+
 ## 核心接口
 
 - `POST /api/chat/session`
 - `POST /api/chat/send`
 - `POST /api/chat/stream`
+- `GET /api/chat/session/{sessionId}/messages?beforeSequence={exclusive}&limit={1..200}`
 - `POST /api/rag/documents`
 - `POST /api/rag/query`
 - `POST /api/agents/execute`

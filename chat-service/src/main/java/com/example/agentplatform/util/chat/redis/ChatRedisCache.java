@@ -22,7 +22,6 @@ import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -41,11 +40,10 @@ public class ChatRedisCache {
         this.keys = new AgentRedisKeys(properties.getEnv());
     }
 
-    public void saveSession(ChatSession session, List<ChatMessage> recentMessages) {
+    public void saveSession(ChatSession session) {
         if (!enabled() || session == null) {
             return;
         }
-        putJson(keys.chatRecent(session.id()), recentMessages, properties.getSession().getRecentMessageTtlSeconds());
         putJson(keys.chatState(session.id()), Map.of("status", "IDLE", "updateTime", session.updateTime().toString()), properties.getSession().getStateTtlSeconds());
         long summaryTtl = session.summary() == null || session.summary().isBlank()
                 ? properties.getSession().getSummaryNullTtlSeconds()
@@ -58,6 +56,14 @@ public class ChatRedisCache {
             return;
         }
         putJson(keys.chatState(sessionId), Map.of("status", "GENERATING"), properties.getSession().getStateTtlSeconds());
+    }
+
+    public void markIdle(String sessionId) {
+        if (!enabled()) {
+            return;
+        }
+        putJson(keys.chatState(sessionId), Map.of("status", "IDLE", "updateTime", java.time.Instant.now().toString()),
+                properties.getSession().getStateTtlSeconds());
     }
 
     public Optional<Map<String, Object>> state(String sessionId) {

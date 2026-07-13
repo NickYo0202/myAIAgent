@@ -33,22 +33,65 @@ CREATE TABLE chat_session (
   user_id VARCHAR(128),
   title VARCHAR(255) NOT NULL,
   summary TEXT,
+  version BIGINT NOT NULL DEFAULT 0,
+  next_message_sequence BIGINT NOT NULL DEFAULT 1,
+  last_message_sequence BIGINT NOT NULL DEFAULT 0,
+  summary_version BIGINT NOT NULL DEFAULT 0,
+  summary_up_to_sequence BIGINT NOT NULL DEFAULT 0,
+  summary_requested_up_to_sequence BIGINT NOT NULL DEFAULT 0,
+  message_count BIGINT NOT NULL DEFAULT 0,
+  hot_message_count BIGINT NOT NULL DEFAULT 0,
+  archived_up_to_sequence BIGINT NOT NULL DEFAULT 0,
+  last_activity_time DATETIME,
   create_time DATETIME NOT NULL,
   update_time DATETIME NOT NULL,
   INDEX idx_chat_session_user_update(user_id, update_time),
-  INDEX idx_chat_session_update(update_time)
+  INDEX idx_chat_session_update(update_time),
+  INDEX idx_chat_session_archive(last_activity_time, id)
 );
 
 CREATE TABLE chat_message (
   id VARCHAR(64) PRIMARY KEY,
   session_id VARCHAR(64) NOT NULL,
+  sequence_no BIGINT NOT NULL,
+  client_message_id VARCHAR(128),
+  reply_to_message_id VARCHAR(64),
   role VARCHAR(32) NOT NULL,
   content MEDIUMTEXT NOT NULL,
   token_count INT DEFAULT 0,
   summarized BOOLEAN DEFAULT FALSE,
+  status VARCHAR(32) NOT NULL DEFAULT 'COMPLETED',
+  content_revision BIGINT NOT NULL DEFAULT 0,
   metadata JSON,
   create_time DATETIME NOT NULL,
-  INDEX idx_chat_message_session(session_id, create_time)
+  update_time DATETIME NOT NULL,
+  UNIQUE INDEX uk_chat_message_sequence(session_id, sequence_no),
+  UNIQUE INDEX uk_chat_message_client(session_id, client_message_id),
+  INDEX idx_chat_message_session(session_id, create_time),
+  INDEX idx_chat_message_status(status, update_time),
+  INDEX idx_chat_message_reply(reply_to_message_id)
+);
+
+CREATE TABLE chat_message_archive (
+  id VARCHAR(64) PRIMARY KEY,
+  session_id VARCHAR(64) NOT NULL,
+  sequence_no BIGINT NOT NULL,
+  client_message_id VARCHAR(128),
+  reply_to_message_id VARCHAR(64),
+  role VARCHAR(32) NOT NULL,
+  content MEDIUMTEXT NOT NULL,
+  token_count INT DEFAULT 0,
+  summarized BOOLEAN DEFAULT FALSE,
+  status VARCHAR(32) NOT NULL,
+  content_revision BIGINT NOT NULL DEFAULT 0,
+  metadata JSON,
+  create_time DATETIME NOT NULL,
+  update_time DATETIME NOT NULL,
+  archived_at DATETIME NOT NULL,
+  UNIQUE INDEX uk_chat_archive_sequence(session_id, sequence_no),
+  INDEX idx_chat_archive_session(session_id, sequence_no),
+  INDEX idx_chat_archive_client(session_id, client_message_id),
+  INDEX idx_chat_archive_reply(reply_to_message_id)
 );
 
 CREATE TABLE rag_document (

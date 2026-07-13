@@ -26,6 +26,8 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.time.Duration;
@@ -42,29 +44,33 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RequestMapping("/api/chat")
 
 public class ChatController {
-    private final ChatMemoryStore memoryStore;
-    private final Map<String, ChatSession> sessions;
+    private static final Logger log = LoggerFactory.getLogger(ChatController.class);
+    private final ChatPersistenceRepository persistenceRepository;
+    private final RecentMessageCache recentMessageCache;
     private final QueryRewriteService queryRewriteService;
     private final QueryRewriteMetrics queryRewriteMetrics;
     private final KnowledgeAnswerRouter knowledgeAnswerRouter = new KnowledgeAnswerRouter();
-    private final MemoryService memoryService;
     private final LongTermMemoryService longTermMemoryService;
     private final ChatRedisCache redisCache;
     private final ChatSessionLock sessionLock;
     private final ModelStreamService modelStreamService;
     private final ChatStreamReplayBuffer replayBuffer;
     private final ChatStreamRegistry streamRegistry;
+    private final StreamingPersistenceCoordinator streamingPersistenceCoordinator;
+    private final ChatSummaryTaskPublisher summaryTaskPublisher;
     private final HttpClient httpClient = HttpClient.newHttpClient();
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final String ragBaseUrl = System.getenv().getOrDefault("RAG_BASE_URL", "http://rag-service:8083/api/rag").trim();
 
-    public ChatController(LongTermMemoryService longTermMemoryService, ChatMemoryStore memoryStore, ChatRedisCache redisCache,
+    public ChatController(LongTermMemoryService longTermMemoryService, ChatPersistenceRepository persistenceRepository,
+                          RecentMessageCache recentMessageCache, ChatRedisCache redisCache,
                           ChatSessionLock sessionLock, QueryRewriteService queryRewriteService, QueryRewriteMetrics queryRewriteMetrics,
-                          ModelStreamService modelStreamService, ChatStreamReplayBuffer replayBuffer, ChatStreamRegistry streamRegistry) {
+                          ModelStreamService modelStreamService, ChatStreamReplayBuffer replayBuffer, ChatStreamRegistry streamRegistry,
+                          StreamingPersistenceCoordinator streamingPersistenceCoordinator,
+                          ChatSummaryTaskPublisher summaryTaskPublisher) {
         this.longTermMemoryService = longTermMemoryService;
-        this.memoryStore = memoryStore;
-        this.sessions = new ConcurrentHashMap<>(memoryStore.loadSessions());
-        this.memoryService = new MemoryService(memoryStore, sessions);
+        this.persistenceRepository = persistenceRepository;
+        this.recentMessageCache = recentMessageCache;
         this.redisCache = redisCache;
         this.sessionLock = sessionLock;
         this.queryRewriteService = queryRewriteService;
@@ -72,6 +78,8 @@ public class ChatController {
         this.modelStreamService = modelStreamService;
         this.replayBuffer = replayBuffer;
         this.streamRegistry = streamRegistry;
+        this.streamingPersistenceCoordinator = streamingPersistenceCoordinator;
+        this.summaryTaskPublisher = summaryTaskPublisher;
     }
 
     @PostMapping("/session")
@@ -79,42 +87,70 @@ public class ChatController {
         CurrentUser currentUser = currentUser(exchange);
         String id = UUID.randomUUID().toString();
         String title = request == null || request.title() == null ? "New Chat" : request.title();
-        ChatSession session = new ChatSession(id, title, "", Instant.now(), Instant.now(), new ArrayList<>(), currentUser.userId());
-        sessions.put(id, session);
-        memoryStore.saveSessions(sessions);
-        redisCache.saveSession(session, recentMessages(session, 10));
+        ChatSessionState state = persistenceRepository.ensureSession(id, title, currentUser.userId());
+        ChatSession session = snapshot(state, List.of());
+        redisCache.saveSession(session);
         return ApiResponse.success(session);
     }
 
     @PostMapping("/send")
     public ApiResponse<ChatMessage> send(@RequestBody SendMessageRequest request, ServerWebExchange exchange) {
         CurrentUser currentUser = currentUser(exchange);
-        ChatSession session = session(request.sessionId(), "Recovered Chat", currentUser);
-        ChatSessionLease lease = sessionLock.tryLease(session.id());
+        ChatSessionState state = session(request.sessionId(), "Recovered Chat", currentUser);
+        Optional<ChatMessage> replayUser = persistenceRepository.findMessageByClientId(
+                state.id(), request.clientMessageId());
+        if (replayUser.isPresent()) {
+            Optional<ChatMessage> replayReply = persistenceRepository.findReplyToMessage(replayUser.get().id());
+            if (replayReply.isPresent()) {
+                if ("GENERATING".equals(replayReply.get().status())) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "message is still generating");
+                }
+                return ApiResponse.success(replayReply.get());
+            }
+        }
+        ChatSessionLease lease = sessionLock.tryLease(state.id());
         if (lease.conflict()) {
-            return ApiResponse.failure("当前会话正在生成中，请稍后再试");
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "当前会话正在生成中，请稍后再试");
         }
         try {
-            redisCache.markGenerating(session.id());
-            ChatMessage userMessage = new ChatMessage(UUID.randomUUID().toString(), "user", request.content(), estimateTokens(request.content()), false, Map.of(), Instant.now());
-            session.messages().add(userMessage);
-            List<ChatMessage> recent = recentMessages(session, 10);
-            QueryRewriteResult rewriteResult = queryRewriteService.rewriteDetailed(request.content(), recent, session.summary());
+            redisCache.markGenerating(state.id());
+            ChatMessage userMessage = persistenceRepository.appendCompleted(new AppendChatMessageCommand(
+                    state.id(), currentUser.userId(), "user", request.content(), estimateTokens(request.content()),
+                    request.clientMessageId(), null, Map.of(), Instant.now()));
+            Optional<ChatMessage> existingReply = persistenceRepository.findReplyToMessage(userMessage.id());
+            if (existingReply.isPresent()) {
+                if ("GENERATING".equals(existingReply.get().status())) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "message is still generating");
+                }
+                return ApiResponse.success(existingReply.get());
+            }
+            recentMessageCache.append(state.id(), userMessage);
+            long userTail = Math.max(state.lastMessageSequence(), userMessage.sequenceNo());
+            List<ChatMessage> recent = recentMessageCache.getOrLoad(state.id(), userTail,
+                    () -> persistenceRepository.recentMessages(state.id(), 20));
+            QueryRewriteResult rewriteResult = queryRewriteService.rewriteDetailed(request.content(), recent, state.summary());
             String rewrittenQuery = rewriteResult.rewrittenQuery();
             List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70, currentUser.userId());
             String memoryContext = longTermMemoryService.buildPromptContext(memories, currentUser.userId());
             // 对话回答优先走知识库；知识库没有依据时才使用长期记忆或拒答，避免模型自由发挥。
-            KnowledgeAnswerResult answerResult = knowledgeAnswerRouter.answerDetailed(request.content(), rewrittenQuery, session.summary(), recent, memoryContext, authorization(exchange));
+            KnowledgeAnswerResult answerResult = knowledgeAnswerRouter.answerDetailed(request.content(), rewrittenQuery, state.summary(), recent, memoryContext, authorization(exchange));
             queryRewriteMetrics.recordRetrieval(rewriteResult, answerResult.ragHit());
             String answer = answerResult.answer();
-            ChatMessage assistantMessage = new ChatMessage(UUID.randomUUID().toString(), "assistant", answer, estimateTokens(answer), false, Map.of("rewrittenQuery", rewrittenQuery), Instant.now());
-            session.messages().add(assistantMessage);
-            ChatSession updated = updateSession(session, memoryService.updateSummaryIfNeeded(session));
+            ChatMessage assistantMessage = persistenceRepository.appendCompleted(new AppendChatMessageCommand(
+                    state.id(), currentUser.userId(), "assistant", answer, estimateTokens(answer), null,
+                    userMessage.id(), Map.of("rewrittenQuery", rewrittenQuery), Instant.now()));
+            recentMessageCache.append(state.id(), assistantMessage);
+            List<ChatMessage> updatedMessages = new ArrayList<>(recent);
+            if (updatedMessages.stream().noneMatch(message -> message.id().equals(assistantMessage.id()))) {
+                updatedMessages.add(assistantMessage);
+            }
+            ChatSession updated = snapshot(state, updatedMessages);
             longTermMemoryService.captureAfterChat(updated, userMessage.id(), request.content(), answer, currentUser.userId());
-            memoryStore.saveSessions(sessions);
-            redisCache.saveSession(updated, recentMessages(updated, 10));
+            redisCache.saveSession(updated);
+            summaryTaskPublisher.requestIfEligible(state.id());
             return ApiResponse.success(assistantMessage);
         } finally {
+            redisCache.markIdle(state.id());
             lease.release();
         }
     }
@@ -122,12 +158,27 @@ public class ChatController {
     @GetMapping("/session/{sessionId}/state")
     public ApiResponse<Map<String, Object>> state(@PathVariable("sessionId") String sessionId, ServerWebExchange exchange) {
         CurrentUser currentUser = currentUser(exchange);
-        ChatSession session = sessions.get(sessionId);
-        if (session == null) {
+        ChatSessionState state = persistenceRepository.findSession(sessionId).orElse(null);
+        if (state == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "session not found");
         }
-        assertSessionOwner(session, currentUser);
+        assertSessionOwner(state, currentUser);
         return ApiResponse.success(redisCache.state(sessionId).orElseGet(() -> Map.of("status", "UNKNOWN")));
+    }
+
+    @GetMapping("/session/{sessionId}/messages")
+    public ApiResponse<ChatMessagePage> messages(@PathVariable("sessionId") String sessionId,
+                                                  @RequestParam(value = "beforeSequence", required = false) Long beforeSequence,
+                                                  @RequestParam(value = "limit", defaultValue = "50") int limit,
+                                                  ServerWebExchange exchange) {
+        if (limit < 1 || limit > 200) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "limit must be between 1 and 200");
+        }
+        CurrentUser currentUser = currentUser(exchange);
+        ChatSessionState state = persistenceRepository.findSession(sessionId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "session not found"));
+        assertSessionOwner(state, currentUser);
+        return ApiResponse.success(persistenceRepository.messagePage(sessionId, beforeSequence, limit));
     }
 
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -140,31 +191,56 @@ public class ChatController {
             return Flux.fromIterable(replayBuffer.replayOrError(streamId, request.lastEventId()))
                     .map(this::toSse);
         }
-        ChatSession session = session(request.sessionId(), "Stream Chat", currentUser);
-        ChatSessionLease lease = sessionLock.tryLease(session.id());
+        ChatSessionState state = session(request.sessionId(), "Stream Chat", currentUser);
+        String clientMessageId = request.clientMessageId() == null || request.clientMessageId().isBlank()
+                ? (clientProvidedStreamId ? streamId : null) : request.clientMessageId();
+        Optional<ChatMessage> replayUser = persistenceRepository.findMessageByClientId(state.id(), clientMessageId);
+        if (replayUser.isPresent()) {
+            Optional<ChatMessage> replayReply = persistenceRepository.findReplyToMessage(replayUser.get().id());
+            if (replayReply.isPresent()) {
+                if ("GENERATING".equals(replayReply.get().status())) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "message is still generating");
+                }
+                return persistedStream(replayReply.get());
+            }
+        }
+        ChatSessionLease lease = sessionLock.tryLease(state.id());
         if (lease.conflict()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "当前会话正在生成中，请稍后再试");
         }
         boolean ownerReserved = false;
         boolean activeRegistered = false;
+        String generatingAssistantMessageId = null;
         try {
             reserveStreamOwner(streamId, currentUser);
             ownerReserved = true;
-            ChatMessage userMessage = new ChatMessage(UUID.randomUUID().toString(), "user", request.content(), estimateTokens(request.content()), false, Map.of(), Instant.now());
-            ActiveChatStream active = new ActiveChatStream(session.id(), currentUser.userId(), userMessage.id(), new StringBuilder(), new AtomicBoolean(false), new AtomicBoolean(false), new ConcurrentHashMap<>());
+            ChatMessage userMessage = persistenceRepository.appendCompleted(new AppendChatMessageCommand(
+                    state.id(), currentUser.userId(), "user", request.content(), estimateTokens(request.content()),
+                    clientMessageId, null, Map.of("streamId", streamId), Instant.now()));
+            recentMessageCache.append(state.id(), userMessage);
+            ChatMessage assistantMessage = persistenceRepository.createGenerating(new AppendChatMessageCommand(
+                    state.id(), currentUser.userId(), "assistant", "", 0, null, userMessage.id(),
+                    Map.of("streamId", streamId), Instant.now()));
+            streamingPersistenceCoordinator.register(assistantMessage);
+            generatingAssistantMessageId = assistantMessage.id();
+            ActiveChatStream active = new ActiveChatStream(state.id(), currentUser.userId(), userMessage.id(),
+                    assistantMessage.id(), new StringBuilder(), new AtomicBoolean(false), new AtomicBoolean(false),
+                    new ConcurrentHashMap<>());
             if (!streamRegistry.register(streamId, active)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "stream already exists");
             }
             activeRegistered = true;
-            session.messages().add(userMessage);
-            List<ChatMessage> recent = recentMessages(session, 10);
-            QueryRewriteResult rewriteResult = queryRewriteService.rewriteDetailed(request.content(), recent, session.summary());
+            long streamTail = Math.max(state.lastMessageSequence(), assistantMessage.sequenceNo());
+            List<ChatMessage> recent = recentMessageCache.getOrLoad(state.id(), streamTail,
+                    () -> persistenceRepository.recentMessages(state.id(), 20));
+            ChatSession session = snapshot(state, recent);
+            QueryRewriteResult rewriteResult = queryRewriteService.rewriteDetailed(request.content(), recent, state.summary());
             String rewrittenQuery = rewriteResult.rewrittenQuery();
             List<LongTermMemoryHit> memories = longTermMemoryService.search(rewrittenQuery, 5, 0.70, currentUser.userId());
             String memoryContext = longTermMemoryService.buildPromptContext(memories, currentUser.userId());
             List<Map<String, Object>> chunks = retrieveKnowledge(request.sessionId(), request.content(), rewrittenQuery, authorization(exchange));
             queryRewriteMetrics.recordRetrieval(rewriteResult, !chunks.isEmpty());
-            redisCache.markGenerating(session.id());
+            redisCache.markGenerating(state.id());
 
             Flux<ChatStreamEvent> events = chunks.isEmpty()
                     ? unknownStream()
@@ -172,7 +248,8 @@ public class ChatController {
 
             return events
                     .takeUntilOther(cancelSignal(streamId, active))
-                    .onErrorResume(error -> Flux.just(new ChatStreamEvent(nextReplayId(streamId), ChatStreamEventType.ERROR, Map.of("message", error.getMessage()))))
+                    .onErrorResume(error -> Flux.just(new ChatStreamEvent(nextReplayId(streamId), ChatStreamEventType.ERROR,
+                            Map.of("message", error.getMessage() == null ? "stream error" : error.getMessage()))))
                     .doOnNext(event -> {
                         lease.refresh();
                         handleStreamEvent(streamId, active, event);
@@ -180,19 +257,33 @@ public class ChatController {
                     .doOnCancel(() -> active.cancelled().set(true))
                     .doFinally(signalType -> {
                         try {
-                            finishStream(streamId, session, active);
+                            finishStream(streamId, state, session, active);
                         } finally {
+                            recentMessageCache.invalidate(state.id());
+                            redisCache.markIdle(state.id());
                             lease.release();
                         }
                     })
                     .map(this::toSse);
         } catch (RuntimeException | Error exception) {
+            if (generatingAssistantMessageId != null) {
+                try {
+                    streamingPersistenceCoordinator.complete(generatingAssistantMessageId, "", "FAILED",
+                            Map.of("streamId", streamId, "streamStatus", "failed",
+                                    "failureType", exception.getClass().getSimpleName()));
+                } catch (RuntimeException persistenceException) {
+                    log.warn("chat_stream_setup_failure_persist_failed streamId={} messageId={}",
+                            streamId, generatingAssistantMessageId, persistenceException);
+                }
+            }
             if (activeRegistered) {
                 streamRegistry.removeActive(streamId);
             }
             if (ownerReserved) {
                 replayBuffer.releaseOwner(streamId, currentUser.userId());
             }
+            recentMessageCache.invalidate(state.id());
+            redisCache.markIdle(state.id());
             lease.release();
             throw exception;
         }
@@ -217,22 +308,17 @@ public class ChatController {
                 .flux();
     }
 
-    private ChatSession session(String sessionId, String fallbackTitle, CurrentUser currentUser) {
+    private ChatSessionState session(String sessionId, String fallbackTitle, CurrentUser currentUser) {
         String id = sessionId == null || sessionId.isBlank() ? UUID.randomUUID().toString() : sessionId;
-        ChatSession session = sessions.computeIfAbsent(id, key -> new ChatSession(key, fallbackTitle, "", Instant.now(), Instant.now(), new ArrayList<>(), currentUser.userId()));
-        assertSessionOwner(session, currentUser);
-        return session;
+        ChatSessionState state = persistenceRepository.findSession(id)
+                .orElseGet(() -> persistenceRepository.ensureSession(id, fallbackTitle, currentUser.userId()));
+        assertSessionOwner(state, currentUser);
+        return state;
     }
 
-    private List<ChatMessage> recentMessages(ChatSession session, int limit) {
-        int from = Math.max(0, session.messages().size() - limit);
-        return new ArrayList<>(session.messages().subList(from, session.messages().size()));
-    }
-
-    private ChatSession updateSession(ChatSession session, String summary) {
-        ChatSession updated = new ChatSession(session.id(), session.title(), summary, session.createTime(), Instant.now(), session.messages(), session.userId());
-        sessions.put(session.id(), updated);
-        return updated;
+    private ChatSession snapshot(ChatSessionState state, List<ChatMessage> messages) {
+        return new ChatSession(state.id(), state.title(), state.summary(), state.createTime(), state.updateTime(),
+                new ArrayList<>(messages), state.userId());
     }
 
     private int estimateTokens(String text) {
@@ -248,37 +334,59 @@ public class ChatController {
         );
     }
 
+    private Flux<ServerSentEvent<Map<String, Object>>> persistedStream(ChatMessage message) {
+        return Flux.just(
+                        new ChatStreamEvent(1, ChatStreamEventType.META,
+                                Map.of("provider", "mysql-replay", "status", message.status())),
+                        new ChatStreamEvent(2, ChatStreamEventType.TOKEN, Map.of("content", message.content())),
+                        new ChatStreamEvent(3, ChatStreamEventType.DONE, Map.of()))
+                .map(this::toSse);
+    }
+
     private void handleStreamEvent(String streamId, ActiveChatStream active, ChatStreamEvent event) {
         replayBuffer.append(streamId, event);
         if (event.type() == ChatStreamEventType.TOKEN) {
             Object content = event.data().get("content");
             if (content instanceof String text) {
                 active.answer().append(text);
+                streamingPersistenceCoordinator.onSnapshot(active.assistantMessageId(), active.answer().toString());
             }
         }
         if (event.type() == ChatStreamEventType.METRICS) {
             active.metrics().putAll(event.data());
         }
+        if (event.type() == ChatStreamEventType.ERROR) {
+            active.metrics().put("streamFailed", true);
+        }
     }
 
-    private void finishStream(String streamId, ChatSession session, ActiveChatStream active) {
+    private void finishStream(String streamId, ChatSessionState state, ChatSession session, ActiveChatStream active) {
         if (!active.saved().compareAndSet(false, true)) {
             streamRegistry.removeActive(streamId);
             return;
         }
         try {
             String answer = active.answer().toString();
-            String status = active.cancelled().get() ? "cancelled" : "completed";
+            String status = active.cancelled().get() ? "CANCELLED"
+                    : Boolean.TRUE.equals(active.metrics().get("streamFailed")) ? "FAILED" : "COMPLETED";
             Map<String, Object> metadata = new LinkedHashMap<>();
             metadata.put("streamId", streamId);
-            metadata.put("streamStatus", status);
+            metadata.put("streamStatus", status.toLowerCase(Locale.ROOT));
             metadata.putAll(active.metrics());
-            ChatMessage assistantMessage = new ChatMessage(UUID.randomUUID().toString(), "assistant", answer, estimateTokens(answer), false, metadata, Instant.now());
+            streamingPersistenceCoordinator.complete(active.assistantMessageId(), answer, status, metadata);
+            long assistantSequence = session.messages().stream()
+                    .filter(message -> active.assistantMessageId().equals(message.id()))
+                    .mapToLong(ChatMessage::sequenceNo).findFirst().orElse(state.lastMessageSequence() + 2);
+            ChatMessage assistantMessage = new ChatMessage(active.assistantMessageId(), "assistant", answer,
+                    estimateTokens(answer), false, metadata, Instant.now(), assistantSequence,
+                    status, null, active.userMessageId(), 1, Instant.now());
+            recentMessageCache.invalidate(state.id());
+            session.messages().removeIf(message -> active.assistantMessageId().equals(message.id()));
             session.messages().add(assistantMessage);
-            ChatSession updated = updateSession(session, memoryService.updateSummaryIfNeeded(session));
+            ChatSession updated = snapshot(state, session.messages());
             longTermMemoryService.captureAfterChat(updated, active.userMessageId(), lastUserContent(session), answer, active.userId());
-            memoryStore.saveSessions(sessions);
-            redisCache.saveSession(updated, recentMessages(updated, 10));
+            redisCache.saveSession(updated);
+            summaryTaskPublisher.requestIfEligible(state.id());
         } finally {
             streamRegistry.removeActive(streamId);
         }
@@ -403,7 +511,7 @@ public class ChatController {
         return CurrentUserExchange.required(exchange);
     }
 
-    private void assertSessionOwner(ChatSession session, CurrentUser currentUser) {
+    private void assertSessionOwner(ChatSessionState session, CurrentUser currentUser) {
         if (session.userId() == null || session.userId().isBlank() || !session.userId().equals(currentUser.userId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
         }

@@ -17,6 +17,10 @@ public class AgentRedisKeys {
         return prefix + "chat:session:" + clean(sessionId) + ":recent";
     }
 
+    public String chatRecentTail(String sessionId) {
+        return chatRecent(sessionId) + ":tail";
+    }
+
     public String chatSummary(String sessionId) {
         return prefix + "chat:session:" + clean(sessionId) + ":summary";
     }
@@ -43,6 +47,10 @@ public class AgentRedisKeys {
 
     public String chatStreamCancel(String streamId) {
         return prefix + "chat:stream:" + clean(streamId) + ":cancel";
+    }
+
+    public String chatSummaryTasks() {
+        return prefix + "chat:summary:tasks";
     }
 
     public String embedding(String model, String text) {

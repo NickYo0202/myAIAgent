@@ -22,6 +22,15 @@ auth:
     secret: ${AUTH_JWT_SECRET:}
 
 agent:
+  chat:
+    persistence:
+      summary-enabled: ${AGENT_CHAT_SUMMARY_ENABLED:false}
+      archive-enabled: ${AGENT_CHAT_ARCHIVE_ENABLED:false}
+      recovery-interval-ms: ${AGENT_CHAT_RECOVERY_INTERVAL_MS:60000}
+      summary-poll-interval-ms: ${AGENT_CHAT_SUMMARY_POLL_INTERVAL_MS:1000}
+      summary-pending-idle-ms: ${AGENT_CHAT_SUMMARY_PENDING_IDLE_MS:30000}
+      summary-republish-interval-ms: ${AGENT_CHAT_SUMMARY_REPUBLISH_INTERVAL_MS:60000}
+      archive-cron: ${AGENT_CHAT_ARCHIVE_CRON:0 0 * * * *}
   query-rewrite:
     enabled: ${AGENT_QUERY_REWRITE_ENABLED:true}
     primary-provider: ${AGENT_QUERY_REWRITE_PRIMARY_PROVIDER:deepseek}

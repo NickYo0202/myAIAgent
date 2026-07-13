@@ -98,10 +98,13 @@ function clearAuthState() {
 }
 
 function getFrontendSessionId() {
-  const cached = localStorage.getItem(STORAGE_KEYS.frontendSessionId);
+  const currentUser = getCurrentUser();
+  const owner = currentUser?.userId || currentUser?.username || "anonymous";
+  const storageKey = `${STORAGE_KEYS.frontendSessionId}:${owner}`;
+  const cached = localStorage.getItem(storageKey);
   if (cached) return cached;
   const sessionId = createStreamId();
-  localStorage.setItem(STORAGE_KEYS.frontendSessionId, sessionId);
+  localStorage.setItem(storageKey, sessionId);
   return sessionId;
 }
 
@@ -204,6 +207,11 @@ async function refreshAccessToken() {
 async function handleAuthExpired(message = "登录已过期，请重新登录。") {
   authChecking = false;
   clearAuthState();
+  chatHistoryGeneration += 1;
+  chatHistoryLoading = false;
+  chatHistoryCursor = null;
+  chatHistoryHasMore = false;
+  messages.replaceChildren();
   if (activeStream) {
     activeStream.abortReason = "auth";
     activeStream.controller.abort();
@@ -293,6 +301,13 @@ function formatTime(value = new Date()) {
 }
 
 function addMessage(role, content, time = new Date()) {
+  const element = createMessageElement(role, content, time);
+  messages.appendChild(element.item);
+  messages.scrollTop = messages.scrollHeight;
+  return element;
+}
+
+function createMessageElement(role, content, time = new Date()) {
   const item = document.createElement("div");
   item.className = `message ${role}`;
   const meta = document.createElement("div");
@@ -302,10 +317,65 @@ function addMessage(role, content, time = new Date()) {
   body.className = "message-body";
   body.textContent = content;
   item.append(meta, body);
-  messages.appendChild(item);
-  messages.scrollTop = messages.scrollHeight;
   return {item, meta, body};
 }
+
+let chatHistoryCursor = null;
+let chatHistoryHasMore = false;
+let chatHistoryLoading = false;
+let chatHistoryGeneration = 0;
+
+async function loadChatHistory(reset = false) {
+  if (!reset && (chatHistoryLoading || !chatHistoryHasMore)) return;
+  const generation = reset ? ++chatHistoryGeneration : chatHistoryGeneration;
+  if (reset) {
+    messages.replaceChildren();
+    chatHistoryCursor = null;
+    chatHistoryHasMore = false;
+  }
+  chatHistoryLoading = true;
+  try {
+    const query = new URLSearchParams({limit: "50"});
+    if (!reset && chatHistoryCursor != null) {
+      query.set("beforeSequence", String(chatHistoryCursor));
+    }
+    const page = await requestJson(`/api/chat/session/${encodeURIComponent(getFrontendSessionId())}/messages?${query}`);
+    if (generation !== chatHistoryGeneration) return;
+    const previousHeight = messages.scrollHeight;
+    const fragment = document.createDocumentFragment();
+    for (const message of page.items || []) {
+      fragment.appendChild(createMessageElement(message.role, message.content, message.createTime).item);
+    }
+    if (reset) {
+      messages.appendChild(fragment);
+      if (!(page.items || []).length) {
+        addMessage("assistant", "对话已就绪，可以开始提问。");
+      } else {
+        messages.scrollTop = messages.scrollHeight;
+      }
+    } else {
+      messages.prepend(fragment);
+      messages.scrollTop = messages.scrollHeight - previousHeight;
+    }
+    chatHistoryCursor = page.nextBeforeSequence;
+    chatHistoryHasMore = Boolean(page.hasMore);
+  } catch (error) {
+    if (reset && generation === chatHistoryGeneration) {
+      addMessage("assistant", "对话已就绪，可以开始提问。");
+      console.info("Chat history is not available yet.", error.message);
+    }
+  } finally {
+    if (generation === chatHistoryGeneration) {
+      chatHistoryLoading = false;
+    }
+  }
+}
+
+messages.addEventListener("scroll", () => {
+  if (messages.scrollTop < 40 && chatHistoryHasMore) {
+    loadChatHistory(false);
+  }
+});
 
 function addImageMessage(role, content, imageUrl, time = new Date()) {
   const item = document.createElement("div");
@@ -329,9 +399,10 @@ function addImageMessage(role, content, imageUrl, time = new Date()) {
 }
 
 async function sendChat(content) {
+  const clientMessageId = createStreamId();
   return requestJson("/api/chat/send", {
     method: "POST",
-    body: JSON.stringify({sessionId: getFrontendSessionId(), content, model: "deepseek"}),
+    body: JSON.stringify({sessionId: getFrontendSessionId(), content, model: "deepseek", clientMessageId}),
   }).then((data) => ({content: data.content, time: data.createTime}));
 }
 
@@ -421,7 +492,7 @@ async function streamChat(content) {
 
   const postStream = (lastId = null) => fetchWithAuth("/api/chat/stream", {
     method: "POST",
-    body: JSON.stringify({sessionId: getFrontendSessionId(), content, model: "deepseek", streamId, lastEventId: lastId}),
+    body: JSON.stringify({sessionId: getFrontendSessionId(), content, model: "deepseek", streamId, clientMessageId: streamId, lastEventId: lastId}),
     signal: controller.signal,
   });
 
@@ -621,6 +692,7 @@ loginForm.addEventListener("submit", async (event) => {
     renderAuthState();
     setAuthFeedback("登录成功。", "ok");
     activateView(currentView);
+    await loadChatHistory(true);
     setStatus("已登录", "ok");
   } catch (error) {
     setAuthFeedback(`登录失败：${error.message}`, "error");
@@ -689,6 +761,7 @@ async function restoreAuthSession() {
     renderAuthState();
     setAuthFeedback("登录态已恢复。", "ok");
     activateView(currentView);
+    await loadChatHistory(true);
     setStatus("已登录", "ok");
   } catch (error) {
     authChecking = false;
@@ -868,6 +941,10 @@ form.addEventListener("submit", async (event) => {
   try {
     if (mode.value === "agent") {
       await runAgent(content);
+      setStatus("完成", "ok");
+    } else if (mode.value === "chat-sync") {
+      const result = await sendChat(content);
+      addMessage("assistant", result.content, result.time);
       setStatus("完成", "ok");
     } else {
       await streamChat(content);

@@ -25,12 +25,15 @@ import java.util.*;
 @RequestMapping("/api/query")
 
 public class QueryRewriteController {
-    private final ChatMemoryStore memoryStore;
+    private final ChatPersistenceRepository persistenceRepository;
+    private final RecentMessageCache recentMessageCache;
     private final QueryRewriteService rewriteService;
     private final QueryRewriteMetrics rewriteMetrics;
 
-    public QueryRewriteController(ChatMemoryStore memoryStore, QueryRewriteService rewriteService, QueryRewriteMetrics rewriteMetrics) {
-        this.memoryStore = memoryStore;
+    public QueryRewriteController(ChatPersistenceRepository persistenceRepository, RecentMessageCache recentMessageCache,
+                                  QueryRewriteService rewriteService, QueryRewriteMetrics rewriteMetrics) {
+        this.persistenceRepository = persistenceRepository;
+        this.recentMessageCache = recentMessageCache;
         this.rewriteService = rewriteService;
         this.rewriteMetrics = rewriteMetrics;
     }
@@ -38,11 +41,12 @@ public class QueryRewriteController {
     @PostMapping("/rewrite")
     public ApiResponse<QueryRewriteResponse> rewrite(@RequestBody QueryRewriteRequest request, ServerWebExchange exchange) {
         CurrentUser currentUser = CurrentUserExchange.required(exchange);
-        ChatSession session = memoryStore.loadSessions().get(request.sessionId());
+        ChatSessionState session = persistenceRepository.findSession(request.sessionId()).orElse(null);
         if (session != null && (session.userId() == null || session.userId().isBlank() || !session.userId().equals(currentUser.userId()))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
         }
-        List<ChatMessage> messages = session == null ? List.of() : session.messages();
+        List<ChatMessage> messages = session == null ? List.of() : recentMessageCache.getOrLoad(
+                session.id(), session.lastMessageSequence(), () -> persistenceRepository.recentMessages(session.id(), 20));
         String summary = session == null ? "" : session.summary();
         QueryRewriteResult result = rewriteService.rewriteDetailed(request.userQuery(), tail(messages, 10), summary);
         return ApiResponse.success(new QueryRewriteResponse(result.rewrittenQuery(), result.changed(), result.strategy(), result.confidence(), result.reason(), result.latencyMs()));

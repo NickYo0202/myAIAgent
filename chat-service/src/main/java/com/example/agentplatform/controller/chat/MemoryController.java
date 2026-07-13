@@ -28,30 +28,34 @@ import java.util.concurrent.ConcurrentHashMap;
 @RequestMapping("/api/memory")
 
 public class MemoryController {
-    private final ChatMemoryStore memoryStore;
-    private final Map<String, ChatSession> sessions;
-    private final MemoryService memoryService;
     private final LongTermMemoryService longTermMemoryService;
+    private final ChatPersistenceRepository persistenceRepository;
+    private final RecentMessageCache recentMessageCache;
+    private final ChatSummaryTaskPublisher summaryTaskPublisher;
 
-    public MemoryController(LongTermMemoryService longTermMemoryService, ChatMemoryStore memoryStore) {
+    public MemoryController(LongTermMemoryService longTermMemoryService,
+                            ChatPersistenceRepository persistenceRepository,
+                            RecentMessageCache recentMessageCache,
+                            ChatSummaryTaskPublisher summaryTaskPublisher) {
         this.longTermMemoryService = longTermMemoryService;
-        this.memoryStore = memoryStore;
-        this.sessions = new ConcurrentHashMap<>(memoryStore.loadSessions());
-        this.memoryService = new MemoryService(memoryStore, sessions);
+        this.persistenceRepository = persistenceRepository;
+        this.recentMessageCache = recentMessageCache;
+        this.summaryTaskPublisher = summaryTaskPublisher;
     }
 
     @PostMapping("/summary/update")
     public ApiResponse<ChatSession> updateSummary(@RequestBody SummaryUpdateRequest request, ServerWebExchange exchange) {
         CurrentUser currentUser = currentUser(exchange);
-        ChatSession session = sessions.get(request.sessionId());
-        if (session == null) {
+        ChatSessionState state = persistenceRepository.findSession(request.sessionId()).orElse(null);
+        if (state == null) {
             return ApiResponse.failure("会话不存在");
         }
-        assertSessionOwner(session, currentUser);
-        ChatSession updated = new ChatSession(session.id(), session.title(), memoryService.updateSummary(session), session.createTime(), Instant.now(), session.messages(), session.userId());
-        sessions.put(updated.id(), updated);
-        memoryStore.saveSessions(sessions);
-        return ApiResponse.success(updated);
+        assertSessionOwner(state, currentUser);
+        summaryTaskPublisher.requestIfEligible(state.id());
+        List<ChatMessage> messages = recentMessageCache.getOrLoad(state.id(), state.lastMessageSequence(),
+                () -> persistenceRepository.recentMessages(state.id(), 20));
+        return ApiResponse.success(new ChatSession(state.id(), state.title(), state.summary(), state.createTime(),
+                state.updateTime(), messages, state.userId()));
     }
 
     @PostMapping("/long-term/save")
@@ -149,7 +153,7 @@ public class MemoryController {
         return new MemorySettingRequest(request.enableMemoryWrite(), request.enableMemoryRecall(), userId);
     }
 
-    private void assertSessionOwner(ChatSession session, CurrentUser currentUser) {
+    private void assertSessionOwner(ChatSessionState session, CurrentUser currentUser) {
         if (session.userId() == null || session.userId().isBlank() || !session.userId().equals(currentUser.userId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
         }

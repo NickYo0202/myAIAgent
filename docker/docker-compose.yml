@@ -11,8 +11,11 @@ services:
 
   redis:
     image: redis:7.4
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "no"]
     ports:
       - "6379:6379"
+    volumes:
+      - redis-data:/data
 
   minio:
     image: minio/minio:RELEASE.2024-11-07T00-52-20Z
@@ -137,6 +140,9 @@ services:
       AGENT_REDIS_STREAM_REPLAY_TTL_SECONDS: ${AGENT_REDIS_STREAM_REPLAY_TTL_SECONDS:-1800}
       AGENT_REDIS_STREAM_MAX_EVENTS: ${AGENT_REDIS_STREAM_MAX_EVENTS:-1024}
       AGENT_REDIS_STREAM_CANCEL_TTL_SECONDS: ${AGENT_REDIS_STREAM_CANCEL_TTL_SECONDS:-1800}
+      AGENT_CHAT_SUMMARY_ENABLED: ${AGENT_CHAT_SUMMARY_ENABLED:-false}
+      AGENT_CHAT_SUMMARY_PENDING_IDLE_MS: ${AGENT_CHAT_SUMMARY_PENDING_IDLE_MS:-30000}
+      AGENT_CHAT_ARCHIVE_ENABLED: ${AGENT_CHAT_ARCHIVE_ENABLED:-false}
       AGENT_MEMORY_ENABLED: ${AGENT_MEMORY_ENABLED:-true}
       AGENT_MEMORY_TOP_K: ${AGENT_MEMORY_TOP_K:-5}
       AGENT_MEMORY_MIN_SCORE: ${AGENT_MEMORY_MIN_SCORE:-0.70}
@@ -300,6 +306,7 @@ services:
 
 volumes:
   mysql-data:
+  redis-data:
   minio-data:
   milvus-etcd-data:
   milvus-data:

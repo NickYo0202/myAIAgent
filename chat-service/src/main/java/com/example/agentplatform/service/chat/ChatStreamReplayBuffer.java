@@ -6,6 +6,7 @@ import com.example.agentplatform.common.redis.AgentRedisTtl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.stream.MapRecord;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -55,6 +56,7 @@ public class ChatStreamReplayBuffer {
     private final int maxEvents;
     private final Map<String, ReplayState> fallbackStreams = new ConcurrentHashMap<>();
 
+    @Autowired
     public ChatStreamReplayBuffer(ObjectProvider<StringRedisTemplate> redisTemplate, ObjectMapper objectMapper, AgentRedisProperties properties) {
         this.redisTemplate = redisTemplate.getIfAvailable();
         this.objectMapper = objectMapper == null ? new ObjectMapper() : objectMapper;

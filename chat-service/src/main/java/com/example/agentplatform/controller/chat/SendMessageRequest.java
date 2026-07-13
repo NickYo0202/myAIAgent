@@ -14,5 +14,8 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
 
-public record SendMessageRequest(String sessionId, String content, String model) {
+public record SendMessageRequest(String sessionId, String content, String model, String clientMessageId) {
+    public SendMessageRequest(String sessionId, String content, String model) {
+        this(sessionId, content, model, null);
+    }
 }

@@ -36,6 +36,15 @@ public class FallbackEmbeddingModel implements EmbeddingModel {
     }
 
     @Override
+    public List<Vector> embedBatch(List<String> texts) {
+        try {
+            return primary.embedBatch(texts);
+        } catch (Exception ignored) {
+            return fallback.embedBatch(texts);
+        }
+    }
+
+    @Override
     public int dimensions() {
         return primary.dimensions();
     }

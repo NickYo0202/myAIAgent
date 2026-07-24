@@ -24,6 +24,14 @@ JDK 17 + Maven 3.8+ required. Python 3.11 for the agent service.
 
 When validating Java/Maven changes, prefer Docker-based verification so the build uses the required JDK 17 + Maven 3.8+ toolchain instead of the host Maven version.
 
+## 功能开发交付约定
+
+- 每个新功能必须从目标基线创建 `codex/<feature-slug>` 独立分支，并在隔离 worktree 中开发，不得混入主工作区已有修改。
+- 每次功能完成必须创建 `docs/feature-upgrades/YYYY-MM-DD-<feature-slug>-completion.md`。
+- 升级完成报告必须包含：完成条目、API/数据库/配置变化、验证命令与真实结果、迁移兼容性、风险和未完成事项。
+- 未完成必要验证或未生成升级完成报告，不得声明功能完成。
+- 报告只能描述代码已经实现并验证的能力；规划能力必须明确标注为未实现。
+
 ## Architecture
 
 Multi-module Maven project (Spring Boot 3.3.5, Java 17). Workflow is intentionally out of scope for the current product stage; `workflow-service` has been removed.

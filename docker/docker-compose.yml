@@ -172,6 +172,7 @@ services:
       args:
         SERVICE: rag-service
     environment:
+      RAG_ROLE: api
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
@@ -184,6 +185,7 @@ services:
       MILVUS_URI: ${MILVUS_URI:-http://milvus:19530}
       MILVUS_TOKEN: ${MILVUS_TOKEN:-}
       MILVUS_COLLECTION: ${MILVUS_COLLECTION:-agent_knowledge_chunks_bge_small_zh}
+      MILVUS_COLLECTION_V2: ${MILVUS_COLLECTION_V2:-agent_knowledge_chunks_bge_small_zh_v2}
       BGE_BASE_URL: ${BGE_BASE_URL:-http://bge-service/v1}
       BGE_API_KEY: ${BGE_API_KEY:-}
       BGE_MODEL: ${BGE_MODEL:-bge-small-zh-v1.5}
@@ -199,6 +201,16 @@ services:
       SPRING_DATA_REDIS_PORT: ${SPRING_DATA_REDIS_PORT:-6379}
       SPRING_DATA_REDIS_PASSWORD: ${SPRING_DATA_REDIS_PASSWORD:-}
       SPRING_DATA_REDIS_DATABASE: ${RAG_SPRING_DATA_REDIS_DATABASE:-0}
+      RAG_INGESTION_MINIO_ENDPOINT: ${RAG_INGESTION_MINIO_ENDPOINT:-http://minio:9000}
+      RAG_INGESTION_MINIO_ACCESS_KEY: ${RAG_INGESTION_MINIO_ACCESS_KEY:-minioadmin}
+      RAG_INGESTION_MINIO_SECRET_KEY: ${RAG_INGESTION_MINIO_SECRET_KEY:-minioadmin}
+      RAG_INGESTION_MINIO_BUCKET: ${RAG_INGESTION_MINIO_BUCKET:-rag-documents}
+      RAG_INGESTION_REDIS_STREAM: ${RAG_INGESTION_REDIS_STREAM:-rag:ingest:jobs}
+      RAG_INGESTION_REDIS_GROUP: ${RAG_INGESTION_REDIS_GROUP:-rag-ingestion-workers}
+      RAG_SEMANTIC_BOUNDARY_ENABLED: ${RAG_SEMANTIC_BOUNDARY_ENABLED:-false}
+      RAG_SEMANTIC_BOUNDARY_BASE_URL: ${RAG_SEMANTIC_BOUNDARY_BASE_URL:-https://api.deepseek.com}
+      RAG_SEMANTIC_BOUNDARY_API_KEY: ${RAG_SEMANTIC_BOUNDARY_API_KEY:-}
+      RAG_SEMANTIC_BOUNDARY_MODEL: ${RAG_SEMANTIC_BOUNDARY_MODEL:-deepseek-chat}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
       RAG_CHUNK_SIZE: ${RAG_CHUNK_SIZE:-512}
       RAG_CHUNK_OVERLAP: ${RAG_CHUNK_OVERLAP:-80}
@@ -219,9 +231,59 @@ services:
     depends_on:
       - mysql
       - redis
+      - minio
       - milvus
       - bge-service
       - prompt-service
+
+  rag-ingestion-worker:
+    build:
+      context: ..
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: rag-service
+    environment:
+      RAG_ROLE: worker
+      SPRING_MAIN_WEB_APPLICATION_TYPE: none
+      RAG_VECTOR_STORE: ${RAG_VECTOR_STORE:-milvus}
+      RAG_EMBEDDING_PROVIDER: ${RAG_EMBEDDING_PROVIDER:-bge}
+      RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-bge-small-zh-v1.5}
+      MILVUS_URI: ${MILVUS_URI:-http://milvus:19530}
+      MILVUS_TOKEN: ${MILVUS_TOKEN:-}
+      MILVUS_COLLECTION: ${MILVUS_COLLECTION:-agent_knowledge_chunks_bge_small_zh}
+      MILVUS_COLLECTION_V2: ${MILVUS_COLLECTION_V2:-agent_knowledge_chunks_bge_small_zh_v2}
+      BGE_BASE_URL: ${BGE_BASE_URL:-http://bge-service/v1}
+      BGE_API_KEY: ${BGE_API_KEY:-}
+      BGE_MODEL: ${BGE_MODEL:-bge-small-zh-v1.5}
+      BGE_DIMENSIONS: ${BGE_DIMENSIONS:-512}
+      RAG_STORAGE: mysql
+      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:-jdbc:mysql://mysql:3306/agent_platform?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-root}
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:-agent_root}
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
+      SPRING_DATA_REDIS_HOST: ${SPRING_DATA_REDIS_HOST:-redis}
+      SPRING_DATA_REDIS_PORT: ${SPRING_DATA_REDIS_PORT:-6379}
+      SPRING_DATA_REDIS_PASSWORD: ${SPRING_DATA_REDIS_PASSWORD:-}
+      SPRING_DATA_REDIS_DATABASE: ${RAG_SPRING_DATA_REDIS_DATABASE:-0}
+      RAG_INGESTION_MINIO_ENDPOINT: ${RAG_INGESTION_MINIO_ENDPOINT:-http://minio:9000}
+      RAG_INGESTION_MINIO_ACCESS_KEY: ${RAG_INGESTION_MINIO_ACCESS_KEY:-minioadmin}
+      RAG_INGESTION_MINIO_SECRET_KEY: ${RAG_INGESTION_MINIO_SECRET_KEY:-minioadmin}
+      RAG_INGESTION_MINIO_BUCKET: ${RAG_INGESTION_MINIO_BUCKET:-rag-documents}
+      RAG_INGESTION_REDIS_STREAM: ${RAG_INGESTION_REDIS_STREAM:-rag:ingest:jobs}
+      RAG_INGESTION_REDIS_GROUP: ${RAG_INGESTION_REDIS_GROUP:-rag-ingestion-workers}
+      RAG_SEMANTIC_BOUNDARY_ENABLED: ${RAG_SEMANTIC_BOUNDARY_ENABLED:-false}
+      RAG_SEMANTIC_BOUNDARY_BASE_URL: ${RAG_SEMANTIC_BOUNDARY_BASE_URL:-https://api.deepseek.com}
+      RAG_SEMANTIC_BOUNDARY_API_KEY: ${RAG_SEMANTIC_BOUNDARY_API_KEY:-}
+      RAG_SEMANTIC_BOUNDARY_MODEL: ${RAG_SEMANTIC_BOUNDARY_MODEL:-deepseek-chat}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
+    volumes:
+      - rag-data:/data/rag
+    depends_on:
+      - mysql
+      - redis
+      - minio
+      - milvus
+      - bge-service
 
   prompt-service:
     build:

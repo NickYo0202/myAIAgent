@@ -6,7 +6,7 @@ embedding_name="${BGE_EMBEDDING_SERVED_MODEL_NAME:-bge-small-zh-v1.5}"
 rerank_model="${BGE_RERANK_MODEL:-BAAI/bge-reranker-base}"
 rerank_name="${BGE_RERANK_SERVED_MODEL_NAME:-bge-reranker-base}"
 
-text-embeddings-router \
+AUTO_TRUNCATE=false MAX_CLIENT_BATCH_SIZE=32 text-embeddings-router \
   --model-id "${embedding_model}" \
   --served-model-name "${embedding_name}" \
   --port 80 &

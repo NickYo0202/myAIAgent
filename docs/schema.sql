@@ -96,24 +96,41 @@ CREATE TABLE chat_message_archive (
 
 CREATE TABLE rag_document (
   document_id VARCHAR(64) PRIMARY KEY,
+  kb_id VARCHAR(64) NOT NULL DEFAULT 'default',
   name VARCHAR(255) NOT NULL,
   content_type VARCHAR(128),
   chunk_count INT DEFAULT 0,
   owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user',
   visibility VARCHAR(32) NOT NULL DEFAULT 'PRIVATE',
+  object_key VARCHAR(1024) NOT NULL DEFAULT '',
+  sha256 CHAR(64) NOT NULL DEFAULT '',
+  status VARCHAR(32) NOT NULL DEFAULT 'READY',
+  active_generation_id VARCHAR(128) NOT NULL DEFAULT '',
+  version BIGINT NOT NULL DEFAULT 0,
+  last_job_id VARCHAR(64) NOT NULL DEFAULT '',
   create_time DATETIME NOT NULL,
+  updated_time DATETIME,
   INDEX idx_rag_doc_owner(owner_user_id, create_time)
 );
 
 CREATE TABLE knowledge_chunk (
   id VARCHAR(64) PRIMARY KEY,
+  logical_chunk_id VARCHAR(255) NOT NULL DEFAULT '',
   kb_id VARCHAR(64) NOT NULL,
   doc_id VARCHAR(64) NOT NULL,
+  generation_id VARCHAR(128) NOT NULL DEFAULT 'legacy',
+  chunk_level VARCHAR(16) NOT NULL DEFAULT 'CHILD',
+  parent_chunk_id VARCHAR(255) NOT NULL DEFAULT '',
   chunk_index INT NOT NULL,
   title VARCHAR(255),
   section VARCHAR(255),
   page INT DEFAULT 0,
+  page_end INT DEFAULT 0,
+  block_start INT DEFAULT 0,
+  block_end INT DEFAULT 0,
+  source_anchor VARCHAR(1024) NOT NULL DEFAULT '',
   content MEDIUMTEXT NOT NULL,
+  retrieval_text MEDIUMTEXT,
   summary TEXT,
   metadata JSON,
   vector_id VARCHAR(128),
@@ -121,12 +138,81 @@ CREATE TABLE knowledge_chunk (
   token_count INT DEFAULT 0,
   source VARCHAR(512),
   tags JSON,
+  parser_version VARCHAR(64) NOT NULL DEFAULT '',
+  chunker_version VARCHAR(64) NOT NULL DEFAULT '',
   owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user',
   visibility VARCHAR(32) NOT NULL DEFAULT 'PRIVATE',
   create_time DATETIME,
   INDEX idx_doc_id(doc_id),
   INDEX idx_kb_id(kb_id),
   INDEX idx_chunk_owner(owner_user_id, kb_id)
+);
+
+CREATE TABLE rag_document_generation (
+  generation_id VARCHAR(128) PRIMARY KEY,
+  document_id VARCHAR(64) NOT NULL,
+  kb_id VARCHAR(64) NOT NULL,
+  owner_user_id VARCHAR(128) NOT NULL,
+  status VARCHAR(32) NOT NULL,
+  parser_version VARCHAR(64),
+  chunker_version VARCHAR(64),
+  chunk_count INT DEFAULT 0,
+  error_message TEXT,
+  vector_migrated_at DATETIME,
+  created_at DATETIME NOT NULL,
+  published_at DATETIME,
+  retired_at DATETIME,
+  INDEX idx_generation_document(document_id, status),
+  INDEX idx_generation_cleanup(status, retired_at)
+);
+
+CREATE TABLE rag_ingest_job (
+  job_id VARCHAR(64) PRIMARY KEY,
+  document_id VARCHAR(64) NOT NULL,
+  generation_id VARCHAR(128) NOT NULL,
+  kb_id VARCHAR(64) NOT NULL,
+  owner_user_id VARCHAR(128) NOT NULL,
+  status VARCHAR(32) NOT NULL,
+  stage VARCHAR(32),
+  attempt INT NOT NULL DEFAULT 0,
+  max_attempts INT NOT NULL DEFAULT 4,
+  worker_id VARCHAR(128),
+  error_message TEXT,
+  retry_at DATETIME NOT NULL,
+  heartbeat_at DATETIME,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  started_at DATETIME,
+  completed_at DATETIME,
+  INDEX idx_ingest_queue(status, retry_at),
+  INDEX idx_ingest_owner(owner_user_id, created_at),
+  INDEX idx_ingest_heartbeat(status, heartbeat_at)
+);
+
+CREATE TABLE rag_kb_version (
+  owner_user_id VARCHAR(128) NOT NULL,
+  kb_id VARCHAR(64) NOT NULL,
+  version BIGINT NOT NULL DEFAULT 0,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY(owner_user_id, kb_id)
+);
+
+CREATE TABLE rag_vector_delete_tombstone (
+  document_id VARCHAR(64) PRIMARY KEY,
+  owner_user_id VARCHAR(128) NOT NULL,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  INDEX idx_vector_delete_updated(updated_at)
+);
+
+CREATE TABLE rag_generation_cleanup_tombstone (
+  generation_id VARCHAR(128) PRIMARY KEY,
+  job_id VARCHAR(64) NOT NULL,
+  attempt INT NOT NULL,
+  revision BIGINT NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  INDEX idx_generation_cleanup_updated(updated_at)
 );
 
 CREATE TABLE user_memory (

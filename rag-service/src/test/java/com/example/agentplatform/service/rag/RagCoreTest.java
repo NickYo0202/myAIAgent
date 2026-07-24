@@ -43,13 +43,15 @@ class RagCoreTest {
             """;
 
     @Test
-    void structuredChunkerKeepsResumeProjectsAndWorkItems() {
+    void genericChunkerPreservesResumeFactsWithoutDomainTags() {
         DocumentSource source = new DocumentSource("doc-1", "resume.md", "text/plain", RESUME, Instant.now());
         List<ChunkDraft> chunks = new Chunker().split(source, 512, 80);
 
-        assertEquals(6, chunks.size());
-        assertTrue(chunks.stream().anyMatch(chunk -> chunk.section().equals("项目经历") && chunk.content().contains("Nova-Market") && chunk.content().contains("技术栈")));
-        assertTrue(chunks.stream().anyMatch(chunk -> chunk.section().equals("工作经历") && chunk.content().contains("云启智能")));
+        assertFalse(chunks.isEmpty());
+        assertTrue(chunks.stream().noneMatch(chunk -> chunk.tags().contains("resume")));
+        String preservedContent = chunks.stream().map(ChunkDraft::content).reduce("", (left, right) -> left + "\n" + right);
+        assertTrue(preservedContent.contains("Nova-Market"));
+        assertTrue(preservedContent.contains("云启智能"));
     }
 
     @Test
@@ -223,6 +225,39 @@ class RagCoreTest {
     }
 
     @Test
+    void activeGenerationChangeCannotReusePreviousRetrieveCache() {
+        InMemoryRagRedisCache cache = new InMemoryRagRedisCache();
+        KnowledgeBase knowledgeBase = new KnowledgeBase(
+                new Chunker(),
+                new LocalEmbeddingModel(),
+                new InMemoryVectorStore(new SimpleReranker()),
+                DocumentCatalog.inMemory(),
+                ChunkCatalog.inMemory(),
+                EvalCatalog.fromEnv(null),
+                120, 0, 0.7, 0.3, 0.0, cache);
+        Instant now = Instant.parse("2026-07-24T00:00:00Z");
+        DocumentSummary firstDocument = new DocumentSummary(
+                "doc-cache", "cache.md", "text/markdown", 1, now,
+                "user-a", "PRIVATE", "READY", "job-1", 1, true, "generation-1", now);
+        KnowledgeChunk firstChunk = activeChild(
+                "child-1", "generation-1", "AlphaGeneration cache content");
+        knowledgeBase.replaceOwnerSnapshot("user-a", List.of(firstDocument), List.of(firstChunk));
+        RetrieveRequest request = new RetrieveRequest(
+                null, "default", null, "AlphaGeneration", "AlphaGeneration", 20, 20, 5);
+
+        assertFalse(knowledgeBase.retrieve("user-a", request).isEmpty());
+
+        DocumentSummary secondDocument = new DocumentSummary(
+                "doc-cache", "cache.md", "text/markdown", 1, now,
+                "user-a", "PRIVATE", "READY", "job-2", 2, true, "generation-2", now.plusSeconds(1));
+        KnowledgeChunk secondChunk = activeChild(
+                "child-2", "generation-2", "BetaGeneration replacement content");
+        knowledgeBase.replaceOwnerSnapshot("user-a", List.of(secondDocument), List.of(secondChunk));
+
+        assertTrue(knowledgeBase.retrieve("user-a", request).isEmpty());
+    }
+
+    @Test
     void knowledgeBaseIsolatesDocumentsRetrieveAndDeleteByOwner() {
         KnowledgeBase knowledgeBase = isolatedKnowledgeBase();
         DocumentIngestResult userADoc = knowledgeBase.ingest(new DocumentSource("doc-a", "a.md", "text/plain",
@@ -244,8 +279,101 @@ class RagCoreTest {
         assertEquals(List.of(userADoc.documentId()), knowledgeBase.documents("user-a").stream().map(DocumentSummary::documentId).toList());
     }
 
+    @Test
+    void bm25CandidateLimitIsAppliedInsideOwnerAndKnowledgeBaseScope() {
+        KnowledgeBase knowledgeBase = isolatedKnowledgeBase();
+        Instant now = Instant.parse("2026-07-24T00:00:00Z");
+        DocumentSummary targetDocument = activeDocument(
+                "target-doc", "user-a", "private-kb", "target-generation", now);
+        KnowledgeChunk target = scopedChild(
+                "target-child", "target-doc", "user-a", "private-kb",
+                "target-generation", "TenantBoundary target answer");
+        knowledgeBase.replaceOwnerSnapshot("user-a", List.of(targetDocument), List.of(target));
+
+        List<DocumentSummary> noisyDocuments = new java.util.ArrayList<>();
+        List<KnowledgeChunk> noisyChunks = new java.util.ArrayList<>();
+        for (int index = 0; index < 40; index++) {
+            String documentId = "noise-doc-" + index;
+            noisyDocuments.add(activeDocument(
+                    documentId, "user-b", "private-kb", "noise-generation", now));
+            noisyChunks.add(scopedChild(
+                    "noise-child-" + index, documentId, "user-b", "private-kb",
+                    "noise-generation", "TenantBoundary ".repeat(100) + "noise"));
+        }
+        knowledgeBase.replaceOwnerSnapshot("user-b", noisyDocuments, noisyChunks);
+
+        List<ChunkHit> hits = knowledgeBase.retrieve("user-a", new RetrieveRequest(
+                null, "private-kb", null, "TenantBoundary", "TenantBoundary", 1, 20, 5));
+
+        assertEquals(List.of("target-child"), hits.stream().map(ChunkHit::chunkId).toList());
+    }
+
+    @Test
+    void answerContextExpandsParentButKeepsChildCitationIdentity() {
+        KnowledgeBase knowledgeBase = isolatedKnowledgeBase();
+        Instant now = Instant.parse("2026-07-24T00:00:00Z");
+        DocumentSummary document = new DocumentSummary(
+                "doc-parent", "guide.md", "text/markdown", 1, now,
+                "user-a", "PRIVATE", "READY", "job-1", 1, true, "generation-1", now);
+        KnowledgeChunk parent = new KnowledgeChunk(
+                "parent-1", "doc-parent", "default", "guide.md", "Guide", "Architecture",
+                1, 1, "Parent context contains deployment, recovery, and consistency details.",
+                List.of(), 10, Map.of(), "parent-vector", "", 0,
+                "user-a", "PRIVATE", "generation-1", "PARENT", "", 1,
+                "md:block-1", "", "structured-parser-v2", "hierarchical-chunker-v2", 1, 3);
+        KnowledgeChunk child = new KnowledgeChunk(
+                "child-1", "doc-parent", "default", "guide.md", "Guide", "Architecture",
+                1, 1, "consistency details", List.of(), 3, Map.of(), "child-vector", "", 0.9,
+                "user-a", "PRIVATE", "generation-1", "CHILD", "parent-1", 1,
+                "md:block-2", "guide.md\nGuide > Architecture\nconsistency details",
+                "structured-parser-v2", "hierarchical-chunker-v2", 2, 2);
+        knowledgeBase.replaceOwnerSnapshot("user-a", List.of(document), List.of(parent, child));
+        ChunkHit hit = new ChunkHit(
+                "child-1", "doc-parent", "default", child.content(), "guide.md", "Architecture",
+                1, 1, 0.9, 0.1, 0.8);
+
+        List<KnowledgeChunk> context = knowledgeBase.answerContext(List.of(hit));
+
+        assertEquals(1, context.size());
+        assertEquals("child-1", context.get(0).id());
+        assertEquals(parent.content(), context.get(0).content());
+    }
+
     private KnowledgeChunk chunk(String id, String section, String content) {
         return new KnowledgeChunk(id, "doc-1", "default", "resume.md", "resume.md", section, 0, 1, content, List.of(), 10, Map.of(), id, "", 0);
+    }
+
+    private KnowledgeChunk activeChild(String id, String generationId, String content) {
+        return new KnowledgeChunk(
+                id, "doc-cache", "default", "cache.md", "Cache", "Body",
+                0, 1, content, List.of(), Math.max(1, Tokenizer.tokens(content).size()), Map.of(),
+                generationId + "-" + id, "", 0.8, "user-a", "PRIVATE", generationId,
+                "CHILD", "parent-" + generationId, 0, "md:block-1", content,
+                "structured-parser-v2", "hierarchical-chunker-v2", 1, 1);
+    }
+
+    private DocumentSummary activeDocument(String documentId,
+                                           String owner,
+                                           String kbId,
+                                           String generationId,
+                                           Instant now) {
+        return new DocumentSummary(
+                documentId, documentId + ".md", "text/markdown", 1, now,
+                owner, "PRIVATE", "READY", "job-" + documentId, 1, true, generationId, now);
+    }
+
+    private KnowledgeChunk scopedChild(String id,
+                                       String documentId,
+                                       String owner,
+                                       String kbId,
+                                       String generationId,
+                                       String content) {
+        return new KnowledgeChunk(
+                id, documentId, kbId, documentId + ".md", "Guide", "Body",
+                0, 1, content, List.of(), Math.max(1, Tokenizer.tokens(content).size()), Map.of(),
+                generationId + "-" + id, "", 0.8, owner, "PRIVATE", generationId,
+                "CHILD", "parent-" + id, 0, "md:block-1", content,
+                "structured-parser-v2", "hierarchical-chunker-v2", 1, 1);
     }
 
     private KnowledgeBase isolatedKnowledgeBase() {

@@ -50,6 +50,11 @@ public class InMemoryVectorStore implements VectorStore {
         chunks.entrySet().removeIf(entry -> entry.getValue().chunk().documentId().equals(documentId));
     }
 
+    @Override
+    public void deleteGeneration(String generationId) {
+        chunks.entrySet().removeIf(entry -> entry.getValue().chunk().generationId().equals(generationId));
+    }
+
     private double cosine(double[] left, double[] right) {
         if (left.length != right.length) {
             return 0;

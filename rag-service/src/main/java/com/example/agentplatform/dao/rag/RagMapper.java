@@ -24,6 +24,12 @@ import java.util.Map;
 
 @Mapper
 public interface RagMapper {
+    @Select("SELECT GET_LOCK('rag_schema_v2', 30)")
+    public Integer acquireSchemaLock();
+
+    @Select("SELECT RELEASE_LOCK('rag_schema_v2')")
+    public Integer releaseSchemaLock();
+
     @Update("CREATE TABLE IF NOT EXISTS rag_document (document_id VARCHAR(64) PRIMARY KEY, name VARCHAR(255) NOT NULL, content_type VARCHAR(128), chunk_count INT DEFAULT 0, owner_user_id VARCHAR(128) NOT NULL DEFAULT 'legacy-user', visibility VARCHAR(32) NOT NULL DEFAULT 'PRIVATE', create_time DATETIME NOT NULL, INDEX idx_rag_doc_owner(owner_user_id, create_time))")
     public void createDocumentTable();
 
@@ -48,6 +54,12 @@ public interface RagMapper {
     @Update("ALTER TABLE knowledge_chunk ADD COLUMN ${column} ${definition}")
     public void addChunkColumnIfMissing(@Param("column") String column, @Param("definition") String definition);
 
+    @Update("ALTER TABLE rag_document MODIFY COLUMN active_generation_id VARCHAR(128) NOT NULL DEFAULT ''")
+    void widenDocumentGenerationId();
+
+    @Update("ALTER TABLE knowledge_chunk MODIFY COLUMN generation_id VARCHAR(128) NOT NULL DEFAULT 'legacy'")
+    void widenChunkGenerationId();
+
     @Update("ALTER TABLE rag_eval_dataset ADD COLUMN ${column} ${definition}")
     public void addEvalDatasetColumnIfMissing(@Param("column") String column, @Param("definition") String definition);
 
@@ -57,7 +69,7 @@ public interface RagMapper {
     @Update("ALTER TABLE rag_eval_question ADD COLUMN ${column} ${definition}")
     public void addEvalQuestionColumnIfMissing(@Param("column") String column, @Param("definition") String definition);
 
-    @Select("SELECT document_id,name,content_type,chunk_count,owner_user_id,visibility,create_time FROM rag_document ORDER BY create_time DESC")
+    @Select("SELECT document_id,name,content_type,chunk_count,owner_user_id,visibility,status,last_job_id,version,object_key,active_generation_id,create_time,updated_time FROM rag_document ORDER BY create_time DESC")
     public List<Map<String, Object>> loadDocuments();
 
     @Delete("DELETE FROM rag_document")
@@ -73,7 +85,16 @@ public interface RagMapper {
             """)
     public void insertDocuments(@Param("documents") List<RagDocumentRow> documents);
 
-    @Select("SELECT id,kb_id,doc_id,chunk_index,title,section,page,content,metadata,vector_id,sparse_vector_id,token_count,source,tags,owner_user_id,visibility FROM knowledge_chunk ORDER BY doc_id,chunk_index")
+    @Select("""
+            SELECT COALESCE(NULLIF(c.logical_chunk_id,''),c.id) id,c.kb_id,c.doc_id,c.chunk_index,
+              c.title,c.section,c.page,c.page_end,c.content,c.retrieval_text,c.metadata,c.vector_id,
+              c.sparse_vector_id,c.token_count,c.source,c.tags,c.owner_user_id,c.visibility,c.generation_id,
+              c.chunk_level,c.parent_chunk_id,c.source_anchor,c.parser_version,c.chunker_version,
+              c.block_start,c.block_end
+            FROM knowledge_chunk c JOIN rag_document d
+              ON c.doc_id=d.document_id AND c.generation_id=d.active_generation_id
+            ORDER BY c.doc_id,c.chunk_level DESC,c.chunk_index
+            """)
     public List<Map<String, Object>> loadChunks();
 
     @Delete("DELETE FROM knowledge_chunk")

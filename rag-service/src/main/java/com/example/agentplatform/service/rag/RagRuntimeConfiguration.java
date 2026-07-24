@@ -19,7 +19,11 @@ import org.springframework.context.annotation.Configuration;
 
 public class RagRuntimeConfiguration {
     @Bean
-    public RagRuntime ragRuntime(RagMapper ragMapper, @Value("${rag.answer.mode:llm}") String answerMode, RagRedisCache redisCache) {
+    public RagRuntime ragRuntime(RagMapper ragMapper,
+                                 RagIngestionSchemaManager schemaManager,
+                                 @Value("${rag.answer.mode:llm}") String answerMode,
+                                 RagRedisCache redisCache) {
+        schemaManager.initialize();
         return RagRuntime.fromEnv(ragMapper, answerMode, redisCache);
     }
 }

@@ -7,7 +7,7 @@
 - `gateway-service`: API 网关健康检查入口
 - `auth-service`: 单租户多用户注册、登录、JWT 与 refresh session
 - `chat-service`: 会话管理、上下文拼接、真实 SSE 流式聊天
-- `rag-service`: 文档导入、切片、RRF 混合召回、BGE rerank 精排与知识库问答
+- `rag-service`: 多格式结构解析、异步父子切片、generation 发布、RRF 混合召回、BGE rerank 精排与知识库问答
 - `agent-service`: Java 对外 Agent API，负责 JWT 鉴权、审计边界以及代理 Python Agent
 - `prompt-service`: Prompt 模板管理、渲染与调用日志
 - `image-service`: 文生图任务队列入口
@@ -77,6 +77,7 @@ export RAG_VECTOR_STORE=milvus
 export RAG_EMBEDDING_PROVIDER=bge
 export MILVUS_URI=http://milvus:19530
 export MILVUS_COLLECTION=agent_knowledge_chunks_bge_small_zh
+export MILVUS_COLLECTION_V2=agent_knowledge_chunks_bge_small_zh_v2
 export BGE_BASE_URL=http://bge-service/v1
 export BGE_MODEL=bge-small-zh-v1.5
 export BGE_DIMENSIONS=512
@@ -87,7 +88,13 @@ export RAG_RERANK_MODEL=bge-reranker-base
 export RAG_RERANK_CANDIDATE_TOP_N=40
 ```
 
-`bge-service` 首次启动会下载两个模型：`BAAI/bge-small-zh-v1.5` 用于 embedding，`BAAI/bge-reranker-base` 用于 query-document rerank。两者不是同一个模型；Docker Compose 中仍只有一个 `bge-service`，但容器内部会同时启动 embedding 进程 `:80` 和 rerank 进程 `:81`，并共用 `bge-data` volume 缓存模型。RAG 检索先保留 Milvus dense 与本地 BM25 两路召回，用 RRF 解决两路分数尺度不一致的问题，再取候选集调用 reranker 精排；reranker 超时或失败时会 fail-open 回退到 RRF 排序。模型服务暂不可用时，RAG 服务会自动回退到本地 embedding，知识库接口不会整体不可用。
+`bge-service` 首次启动会下载两个模型：`BAAI/bge-small-zh-v1.5` 用于 embedding，`BAAI/bge-reranker-base` 用于 query-document rerank。两者不是同一个模型；Docker Compose 中仍只有一个 `bge-service`，但容器内部会同时启动 embedding 进程 `:80` 和 rerank 进程 `:81`，并共用 `bge-data` volume 缓存模型。TEI embedding 进程关闭静默截断；导入 worker 会在请求前调用 TEI `/tokenize`，按 BGE 实际 tokenizer 复核并确定性拆分到 512 token 内，再按最多 32 条一批调用 embedding。终态失败或晚到的 generation 使用带单调 revision 的 MySQL cleanup tombstone 补偿，失去租约的旧 worker 不会直接删除接管 attempt 正在复用的向量，旧清理扫描也不会覆盖删除期间的新登记。
+
+文档导入支持 PDF、DOCX、Markdown 和 TXT。API 先将原文件流式保存到 MinIO 的 `rag-documents` bucket，并在 MySQL 创建 `QUEUED` 任务后返回 HTTP 202；独立 `rag-ingestion-worker` 从 Redis Stream 获取 jobId，执行结构解析、父子切片、批量向量化和 Milvus v2 写入。MySQL 是任务事实来源，Redis 中断时由 worker 扫描 `QUEUED` 任务补发。新 generation 完成 flush 与可见性校验后，才在一个 MySQL 事务中切换 active generation 并递增知识库版本。
+
+检索只召回 CHILD，并继续使用 Milvus dense 与本地 BM25 两路 RRF 融合及可选 reranker 精排；生成回答时加载对应 PARENT，单来源父块超过 1200 token 时退化为命中子块及相邻子块，总上下文限制 4000 token。公开引用始终保留命中的子块。查询链路仍保留 embedding 本地降级；导入 worker 不降级，以避免同一 Milvus collection 混入不同维度或不同语义空间的向量。
+
+详细设计、限制和迁移方式见 [`docs/general-document-chunking.md`](docs/general-document-chunking.md)。
 
 启动后访问：
 
@@ -138,6 +145,9 @@ API 鉴权行为：
 - `POST /api/chat/stream`
 - `GET /api/chat/session/{sessionId}/messages?beforeSequence={exclusive}&limit={1..200}`
 - `POST /api/rag/documents`
+- `POST /api/rag/documents/upload`
+- `GET /api/rag/ingest-jobs/{jobId}`
+- `POST /api/rag/documents/{documentId}/reindex`
 - `POST /api/rag/query`
 - `POST /api/agents/execute`
 - `POST /api/images/generate`

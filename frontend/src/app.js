@@ -982,15 +982,27 @@ function renderDocuments(documents = []) {
     return;
   }
   documentList.innerHTML = documents
-    .map((doc) => `
+    .map((doc) => {
+      const status = String(doc.status || "READY").toUpperCase();
+      const statusText = {
+        QUEUED: "等待处理",
+        PROCESSING: "处理中",
+        READY: "可检索",
+        FAILED: "处理失败",
+      }[status] || status;
+      return `
       <article class="document-item">
         <div class="document-main">
           <strong>${escapeHtml(doc.name)}</strong>
-          <span>${escapeHtml(doc.contentType)} · ${doc.chunkCount} 个切片 · ${formatTime(doc.createTime)}</span>
+          <span>${escapeHtml(doc.contentType)} · ${doc.chunkCount} 个切片 · ${escapeHtml(statusText)} · v${Number(doc.version || 0)} · ${formatTime(doc.updatedAt || doc.createTime)}</span>
         </div>
-        <button class="icon-button danger-button" type="button" data-delete-document="${escapeHtml(doc.documentId)}" title="删除文档和向量" aria-label="删除 ${escapeHtml(doc.name)}">删除</button>
+        <div class="document-actions">
+          ${doc.canReindex ? `<button class="icon-button" type="button" data-reindex-document="${escapeHtml(doc.documentId)}" ${status === "PROCESSING" || status === "QUEUED" ? "disabled" : ""}>重建</button>` : ""}
+          <button class="icon-button danger-button" type="button" data-delete-document="${escapeHtml(doc.documentId)}" title="删除文档和向量" aria-label="删除 ${escapeHtml(doc.name)}">删除</button>
+        </div>
       </article>
-    `)
+    `;
+    })
     .join("");
 }
 
@@ -1017,7 +1029,53 @@ async function loadDocuments() {
   renderDocuments(documents);
 }
 
+const ingestStageText = {
+  PARSING: "解析文档",
+  CHUNKING: "生成父子切片",
+  EMBEDDING: "批量向量化",
+  VECTOR_WRITING: "写入向量库",
+  PUBLISHING: "发布新版本",
+};
+
+async function waitForIngestJob(jobId, documentName) {
+  const deadline = Date.now() + 30 * 60 * 1000;
+  while (Date.now() < deadline) {
+    const job = await requestJson(`/api/rag/ingest-jobs/${encodeURIComponent(jobId)}`, {headers: {}});
+    const stage = job.stage ? ingestStageText[job.stage] || job.stage : "等待 worker";
+    knowledgeOutput.textContent = `${documentName}：${stage}（第 ${Number(job.attempt || 0)} 次尝试）`;
+    await loadDocuments();
+    if (job.status === "SUCCEEDED") {
+      return job;
+    }
+    if (job.status === "FAILED" || job.status === "CANCELLED") {
+      throw new Error(job.errorMessage || `任务状态：${job.status}`);
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 1000));
+  }
+  throw new Error("导入任务超过 30 分钟，已停止前端轮询。");
+}
+
 documentList.addEventListener("click", async (event) => {
+  const reindexButton = event.target.closest("[data-reindex-document]");
+  if (reindexButton) {
+    reindexButton.disabled = true;
+    setStatus("重建中", "busy");
+    try {
+      const accepted = await requestJson(
+        `/api/rag/documents/${encodeURIComponent(reindexButton.dataset.reindexDocument)}/reindex`,
+        {method: "POST"},
+      );
+      await waitForIngestJob(accepted.jobId, accepted.name);
+      knowledgeOutput.textContent = `重建完成：${accepted.name}`;
+      setStatus("已完成", "ok");
+    } catch (error) {
+      knowledgeOutput.textContent = `重建失败：${error.message}`;
+      setStatus("失败", "error");
+    } finally {
+      await loadDocuments();
+    }
+    return;
+  }
   const button = event.target.closest("[data-delete-document]");
   if (!button) return;
   const documentId = button.dataset.deleteDocument;
@@ -1066,11 +1124,12 @@ document.querySelector("#knowledge-form").addEventListener("submit", async (even
   try {
     const body = new FormData();
     body.append("file", file);
-    const data = await requestJson("/api/rag/documents/upload", {method: "POST", body});
-    knowledgeOutput.textContent = `已导入：${data.name}，生成 ${data.chunkCount} 个切片。`;
+    const accepted = await requestJson("/api/rag/documents/upload", {method: "POST", body});
+    knowledgeOutput.textContent = `已受理：${accepted.name}，任务 ${accepted.jobId}`;
     knowledgeFile.value = "";
     selectedFile.textContent = "未选择文件";
-    await loadDocuments();
+    await waitForIngestJob(accepted.jobId, accepted.name);
+    knowledgeOutput.textContent = `导入完成：${accepted.name}`;
     setStatus("已导入", "ok");
   } catch (error) {
     knowledgeOutput.textContent = `导入失败：${error.message}`;

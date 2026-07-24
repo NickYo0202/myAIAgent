@@ -28,6 +28,7 @@ public class KnowledgeBase {
     private final EvalCatalog evalCatalog;
     private final Map<String, KnowledgeChunk> chunks = new ConcurrentHashMap<>();
     private final Bm25Index bm25Index = new Bm25Index();
+    private volatile Map<String, Bm25Index> scopedBm25Indexes = Map.of();
     private final int chunkSize;
     private final int chunkOverlap;
     private final double denseWeight;
@@ -64,7 +65,7 @@ public class KnowledgeBase {
         this.reranker = reranker == null ? new NoopRagReranker() : reranker;
         restoreDocuments();
         restoreChunks();
-        bm25Index.rebuild(chunks.values());
+        rebuildBm25();
     }
 
     public DocumentIngestResult ingest(DocumentSource source) {
@@ -102,7 +103,7 @@ public class KnowledgeBase {
             chunkIds.add(chunkId);
         }
         documents.put(source.id(), new DocumentSummary(source.id(), source.name(), source.contentType(), drafts.size(), source.createTime(), owner, PRIVATE_VISIBILITY));
-        bm25Index.rebuild(chunks.values());
+        rebuildBm25();
         persistDocuments();
         persistChunks();
         redisCache.incrementKbVersion(scopedKbId(owner, "default"));
@@ -123,13 +124,15 @@ public class KnowledgeBase {
             return List.of();
         }
         String kbId = firstNotBlank(request.kbId(), "default");
-        String cacheKbId = scopedKbId(owner, kbId);
+        String cacheKbId = redisCache.generationScopedKb(
+                scopedKbId(owner, kbId), activeGenerationIds(owner));
         RagRetrieveCacheConfig cacheConfig = RagRetrieveCacheConfig.rrf(rrfK, rerankerEnabled, rerankerModel);
         Optional<List<ChunkHit>> cached = redisCache.getRetrieve(cacheKbId, query, vectorTopN, keywordTopN, finalTopK, cacheConfig);
         if (cached.isPresent()) {
             return cached.get();
         }
-        List<ChunkHit> rrfHits = new RrfFusion(rrfK).fuse(search(owner, query, vectorTopN), bm25Search(owner, query, keywordTopN));
+        List<ChunkHit> rrfHits = new RrfFusion(rrfK).fuse(
+                search(owner, kbId, query, vectorTopN), bm25Search(owner, kbId, query, keywordTopN));
         List<ChunkHit> hits = new RagRerankSupport().rerankOrFallback(query, rrfHits, rerankerEnabled, rerankerCandidateTopN, reranker).stream()
                 .limit(finalTopK)
                 .toList();
@@ -352,13 +355,27 @@ public class KnowledgeBase {
     }
 
     public List<KnowledgeChunk> search(String ownerUserId, String question, int topK) {
+        return search(ownerUserId, "default", question, topK);
+    }
+
+    private List<KnowledgeChunk> search(String ownerUserId, String kbId, String question, int topK) {
         if (question == null || question.isBlank() || documents.isEmpty()) {
             return List.of();
         }
-        Set<String> activeDocumentIds = activeDocumentIds(normalizeOwner(ownerUserId));
-        return vectorStore.search(question, embeddingModel.embed(question), Math.max(topK * 5, topK))
+        String owner = normalizeOwner(ownerUserId);
+        Set<String> activeDocumentIds = activeDocumentIds(owner);
+        Set<String> activeGenerations = activeGenerationIds(owner);
+        Set<String> activeChunkIds = activeChildIds(owner, kbId);
+        return vectorStore.search(
+                        question, embeddingModel.embed(question), Math.max(topK * 5, topK),
+                        owner, kbId, activeGenerations, activeChunkIds)
                 .stream()
                 .map(chunk -> chunks.getOrDefault(chunk.id(), chunk).withScore(chunk.score()))
+                .filter(chunk -> chunks.containsKey(chunk.id()))
+                .filter(chunk -> "CHILD".equals(chunk.chunkLevel()))
+                .filter(chunk -> owner.equals(chunk.ownerUserId()))
+                .filter(chunk -> kbId.equals(chunk.kbId()))
+                .filter(chunk -> activeGenerations.contains(chunk.generationId()))
                 .filter(chunk -> activeDocumentIds.contains(chunk.documentId()))
                 .limit(topK)
                 .toList();
@@ -376,6 +393,29 @@ public class KnowledgeBase {
                 .filter(document -> owner.equals(document.ownerUserId()))
                 .sorted(Comparator.comparing(DocumentSummary::createTime).reversed())
                 .toList();
+    }
+
+    public synchronized void replaceOwnerSnapshot(String ownerUserId,
+                                                  List<DocumentSummary> ownerDocuments,
+                                                  List<KnowledgeChunk> activeChunks) {
+        String owner = normalizeOwner(ownerUserId);
+        documents.entrySet().removeIf(entry -> owner.equals(entry.getValue().ownerUserId()));
+        chunks.entrySet().removeIf(entry -> owner.equals(entry.getValue().ownerUserId()));
+        if (ownerDocuments != null) {
+            ownerDocuments.forEach(document -> documents.put(document.documentId(), document));
+        }
+        if (activeChunks != null) {
+            activeChunks.forEach(chunk -> chunks.put(chunk.id(), chunk));
+        }
+        rebuildBm25();
+    }
+
+    EmbeddingModel embeddingModel() {
+        return embeddingModel;
+    }
+
+    VectorStore vectorStore() {
+        return vectorStore;
     }
 
     public List<KnowledgeChunk> allChunks() {
@@ -410,7 +450,7 @@ public class KnowledgeBase {
         vectorStore.deleteByDocumentId(documentId);
         documents.remove(documentId);
         chunks.entrySet().removeIf(entry -> entry.getValue().documentId().equals(documentId));
-        bm25Index.rebuild(chunks.values());
+        rebuildBm25();
         persistDocuments();
         persistChunks();
         redisCache.incrementKbVersion(scopedKbId(owner, "default"));
@@ -418,13 +458,25 @@ public class KnowledgeBase {
     }
 
     private List<ChunkHit> bm25Search(String query, int topK) {
-        return bm25Search(LEGACY_USER, query, topK);
+        return bm25Search(LEGACY_USER, "default", query, topK);
     }
 
     private List<ChunkHit> bm25Search(String ownerUserId, String query, int topK) {
-        Set<String> activeDocumentIds = activeDocumentIds(normalizeOwner(ownerUserId));
-        return bm25Index.search(query, topK).stream()
+        return bm25Search(ownerUserId, "default", query, topK);
+    }
+
+    private List<ChunkHit> bm25Search(String ownerUserId, String kbId, String query, int topK) {
+        String owner = normalizeOwner(ownerUserId);
+        Set<String> activeDocumentIds = activeDocumentIds(owner);
+        Bm25Index index = scopedBm25Indexes.get(scopedKbId(owner, kbId));
+        if (index == null) {
+            return List.of();
+        }
+        return index.search(query, topK).stream()
                 .map(hit -> hit.chunk().withScore(hit.score()))
+                .filter(chunk -> "CHILD".equals(chunk.chunkLevel()))
+                .filter(chunk -> owner.equals(chunk.ownerUserId()))
+                .filter(chunk -> kbId.equals(chunk.kbId()))
                 .filter(chunk -> activeDocumentIds.contains(chunk.documentId()))
                 .map(chunk -> new ChunkHit(chunk.id(), chunk.documentId(), chunk.kbId(), chunk.content(), chunk.source(), chunk.section(), chunk.page(), chunk.chunkIndex(), 0, chunk.score(), chunk.score()))
                 .toList();
@@ -436,6 +488,23 @@ public class KnowledgeBase {
                 .filter(document -> ownerUserId.equals(document.ownerUserId()))
                 .forEach(document -> activeDocumentIds.add(document.documentId()));
         return activeDocumentIds;
+    }
+
+    private Set<String> activeGenerationIds(String ownerUserId) {
+        return documents.values().stream()
+                .filter(document -> ownerUserId.equals(document.ownerUserId()))
+                .map(DocumentSummary::activeGenerationId)
+                .filter(value -> value != null && !value.isBlank())
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
+    private Set<String> activeChildIds(String ownerUserId, String kbId) {
+        return chunks.values().stream()
+                .filter(chunk -> ownerUserId.equals(chunk.ownerUserId()))
+                .filter(chunk -> kbId.equals(chunk.kbId()))
+                .filter(chunk -> "CHILD".equals(chunk.chunkLevel()))
+                .map(KnowledgeChunk::id)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
     private String normalizeOwner(String ownerUserId) {
@@ -491,6 +560,88 @@ public class KnowledgeBase {
 
     private void restoreChunks() {
         chunkCatalog.load().forEach(chunk -> chunks.put(chunk.id(), chunk));
+    }
+
+    public List<KnowledgeChunk> answerContext(List<ChunkHit> hits) {
+        if (hits == null || hits.isEmpty()) {
+            return List.of();
+        }
+        List<KnowledgeChunk> result = new ArrayList<>();
+        int totalTokens = 0;
+        for (ChunkHit hit : hits) {
+            KnowledgeChunk child = chunks.getOrDefault(hit.chunkId(), hit.toKnowledgeChunk());
+            String context = contextFor(child);
+            int remaining = 4000 - totalTokens;
+            if (remaining <= 0) {
+                break;
+            }
+            String bounded = takeTokens(context, remaining);
+            result.add(new KnowledgeChunk(
+                    child.id(), child.documentId(), child.kbId(), child.source(), child.title(), child.section(),
+                    child.page(), child.chunkIndex(), bounded, child.tags(), Math.max(1, Tokenizer.tokens(bounded).size()),
+                    child.metadata(), child.vectorId(), child.sparseVectorId(), child.score(), child.ownerUserId(),
+                    child.visibility(), child.generationId(), child.chunkLevel(), child.parentChunkId(),
+                    child.pageEnd(), child.sourceAnchor(), child.retrievalText(), child.parserVersion(),
+                    child.chunkerVersion(), child.blockStart(), child.blockEnd()));
+            totalTokens += Math.max(1, Tokenizer.tokens(bounded).size());
+        }
+        return result;
+    }
+
+    private String contextFor(KnowledgeChunk child) {
+        if (child.parentChunkId().isBlank()) {
+            return child.content();
+        }
+        KnowledgeChunk parent = chunks.get(child.parentChunkId());
+        if (parent != null && parent.tokenCount() <= 1200) {
+            return parent.content();
+        }
+        return chunks.values().stream()
+                .filter(candidate -> candidate.parentChunkId().equals(child.parentChunkId()))
+                .filter(candidate -> "CHILD".equals(candidate.chunkLevel()))
+                .filter(candidate -> Math.abs(candidate.chunkIndex() - child.chunkIndex()) <= 1)
+                .sorted(Comparator.comparingInt(KnowledgeChunk::chunkIndex))
+                .map(KnowledgeChunk::content)
+                .reduce((left, right) -> left + "\n" + right)
+                .orElse(child.content());
+    }
+
+    private String takeTokens(String content, int maximumTokens) {
+        if (Tokenizer.tokens(content).size() <= maximumTokens) {
+            return content;
+        }
+        int low = 0;
+        int high = content.length();
+        int best = 0;
+        while (low <= high) {
+            int middle = (low + high) >>> 1;
+            if (Tokenizer.tokens(content.substring(0, middle)).size() <= maximumTokens) {
+                best = middle;
+                low = middle + 1;
+            } else {
+                high = middle - 1;
+            }
+        }
+        return content.substring(0, best);
+    }
+
+    private void rebuildBm25() {
+        List<KnowledgeChunk> childChunks = chunks.values().stream()
+                .filter(chunk -> "CHILD".equals(chunk.chunkLevel()))
+                .toList();
+        bm25Index.rebuild(childChunks);
+        Map<String, List<KnowledgeChunk>> grouped = new HashMap<>();
+        for (KnowledgeChunk chunk : childChunks) {
+            grouped.computeIfAbsent(scopedKbId(chunk.ownerUserId(), chunk.kbId()), ignored -> new ArrayList<>())
+                    .add(chunk);
+        }
+        Map<String, Bm25Index> indexes = new HashMap<>();
+        grouped.forEach((scope, values) -> {
+            Bm25Index index = new Bm25Index();
+            index.rebuild(values);
+            indexes.put(scope, index);
+        });
+        scopedBm25Indexes = Map.copyOf(indexes);
     }
 
     private void persistDocuments() {

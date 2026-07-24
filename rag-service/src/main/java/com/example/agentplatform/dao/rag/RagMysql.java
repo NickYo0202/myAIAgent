@@ -29,9 +29,6 @@ public class RagMysql {
     private RagMysql(boolean enabled, RagMapper mapper) {
         this.enabled = enabled;
         this.mapper = mapper;
-        if (enabled) {
-            initSchema();
-        }
     }
 
     static RagMysql fromEnv(RagMapper mapper) {
@@ -54,7 +51,13 @@ public class RagMysql {
                             intColumn(row, "chunk_count"),
                             instantColumn(row, "create_time"),
                             stringColumn(row, "owner_user_id"),
-                            stringColumn(row, "visibility")
+                            stringColumn(row, "visibility"),
+                            stringColumn(row, "status"),
+                            stringColumn(row, "last_job_id"),
+                            longColumn(row, "version"),
+                            !stringColumn(row, "object_key").isBlank(),
+                            stringColumn(row, "active_generation_id"),
+                            nullableInstantColumn(row, "updated_time", instantColumn(row, "create_time"))
                     ))
                     .toList();
         } catch (Exception exception) {
@@ -96,7 +99,17 @@ public class RagMysql {
                             stringColumn(row, "sparse_vector_id"),
                             0,
                             stringColumn(row, "owner_user_id"),
-                            stringColumn(row, "visibility")
+                            stringColumn(row, "visibility"),
+                            stringColumn(row, "generation_id"),
+                            stringColumn(row, "chunk_level"),
+                            stringColumn(row, "parent_chunk_id"),
+                            intColumn(row, "page_end"),
+                            stringColumn(row, "source_anchor"),
+                            stringColumn(row, "retrieval_text"),
+                            stringColumn(row, "parser_version"),
+                            stringColumn(row, "chunker_version"),
+                            intColumn(row, "block_start"),
+                            intColumn(row, "block_end")
                     ))
                     .toList();
         } catch (Exception exception) {
@@ -416,7 +429,12 @@ public class RagMysql {
     }
 
     private void initSchema() {
+        boolean locked = false;
         try {
+            locked = Objects.equals(mapper.acquireSchemaLock(), 1);
+            if (!locked) {
+                throw new IllegalStateException("获取 RAG schema migration named lock 超时。");
+            }
             mapper.createDocumentTable();
             mapper.createChunkTable();
             mapper.createEvalDatasetTable();
@@ -425,17 +443,44 @@ public class RagMysql {
             mapper.createEvalRunItemTable();
             addDocumentColumnIfMissing("owner_user_id", "VARCHAR(128) NOT NULL DEFAULT 'legacy-user'");
             addDocumentColumnIfMissing("visibility", "VARCHAR(32) NOT NULL DEFAULT 'PRIVATE'");
+            addDocumentColumnIfMissing("kb_id", "VARCHAR(64) NOT NULL DEFAULT 'default'");
+            addDocumentColumnIfMissing("object_key", "VARCHAR(1024) NOT NULL DEFAULT ''");
+            addDocumentColumnIfMissing("sha256", "CHAR(64) NOT NULL DEFAULT ''");
+            addDocumentColumnIfMissing("status", "VARCHAR(32) NOT NULL DEFAULT 'READY'");
+            addDocumentColumnIfMissing("active_generation_id", "VARCHAR(128) NOT NULL DEFAULT ''");
+            addDocumentColumnIfMissing("version", "BIGINT NOT NULL DEFAULT 0");
+            addDocumentColumnIfMissing("last_job_id", "VARCHAR(64) NOT NULL DEFAULT ''");
+            addDocumentColumnIfMissing("updated_time", "DATETIME NULL");
             addChunkColumnIfMissing("page", "INT DEFAULT 0");
             addChunkColumnIfMissing("source", "VARCHAR(512)");
             addChunkColumnIfMissing("tags", "JSON");
             addChunkColumnIfMissing("owner_user_id", "VARCHAR(128) NOT NULL DEFAULT 'legacy-user'");
             addChunkColumnIfMissing("visibility", "VARCHAR(32) NOT NULL DEFAULT 'PRIVATE'");
+            addChunkColumnIfMissing("logical_chunk_id", "VARCHAR(255) NOT NULL DEFAULT ''");
+            addChunkColumnIfMissing("generation_id", "VARCHAR(128) NOT NULL DEFAULT 'legacy'");
+            addChunkColumnIfMissing("chunk_level", "VARCHAR(16) NOT NULL DEFAULT 'CHILD'");
+            addChunkColumnIfMissing("parent_chunk_id", "VARCHAR(255) NOT NULL DEFAULT ''");
+            addChunkColumnIfMissing("page_end", "INT DEFAULT 0");
+            addChunkColumnIfMissing("block_start", "INT DEFAULT 0");
+            addChunkColumnIfMissing("block_end", "INT DEFAULT 0");
+            addChunkColumnIfMissing("source_anchor", "VARCHAR(1024) NOT NULL DEFAULT ''");
+            addChunkColumnIfMissing("retrieval_text", "MEDIUMTEXT");
+            addChunkColumnIfMissing("parser_version", "VARCHAR(64) NOT NULL DEFAULT ''");
+            addChunkColumnIfMissing("chunker_version", "VARCHAR(64) NOT NULL DEFAULT ''");
             addEvalDatasetColumnIfMissing("owner_user_id", "VARCHAR(128) NOT NULL DEFAULT 'legacy-user'");
             addEvalRunColumnIfMissing("owner_user_id", "VARCHAR(128) NOT NULL DEFAULT 'legacy-user'");
             addEvalQuestionColumnIfMissing("expected_answer", "TEXT");
             addEvalQuestionColumnIfMissing("category", "VARCHAR(128)");
         } catch (Exception exception) {
             throw new IllegalStateException("初始化 MySQL RAG 表失败：" + exception.getMessage(), exception);
+        } finally {
+            if (locked) {
+                try {
+                    mapper.releaseSchemaLock();
+                } catch (Exception ignored) {
+                    // Connection close will release the named lock if explicit release fails.
+                }
+            }
         }
     }
 
@@ -568,6 +613,18 @@ public class RagMysql {
         }
     }
 
+    private long longColumn(Map<String, Object> row, String column) {
+        Object value = columnValue(row, column);
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        try {
+            return Long.parseLong(String.valueOf(value));
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
     private Instant instantColumn(Map<String, Object> row, String column) {
         Object value = columnValue(row, column);
         if (value instanceof Timestamp timestamp) {
@@ -580,6 +637,24 @@ public class RagMysql {
             return Instant.parse(String.valueOf(value));
         } catch (Exception ignored) {
             return Instant.now();
+        }
+    }
+
+    private Instant nullableInstantColumn(Map<String, Object> row, String column, Instant fallback) {
+        Object value = columnValue(row, column);
+        if (value == null) {
+            return fallback;
+        }
+        if (value instanceof Timestamp timestamp) {
+            return timestamp.toInstant();
+        }
+        if (value instanceof java.util.Date date) {
+            return date.toInstant();
+        }
+        try {
+            return Instant.parse(String.valueOf(value));
+        } catch (Exception ignored) {
+            return fallback;
         }
     }
 

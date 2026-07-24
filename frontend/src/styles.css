@@ -590,6 +590,12 @@ h3 {
   min-width: 0;
 }
 
+.document-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .document-main strong,
 .document-main span,
 .memory-main strong,

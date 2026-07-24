@@ -17,6 +17,7 @@
 @runId = replace-with-agent-run-id
 @memoryId = 1
 @documentId = replace-with-document-id
+@ingestJobId = replace-with-ingest-job-id
 @datasetId = replace-with-dataset-id
 @questionId = replace-with-question-id
 @evalRunId = replace-with-eval-run-id
@@ -203,6 +204,8 @@ Content-Type: application/json
 
 {"name":"产品说明.md","content":"AI Agent 平台知识库支持 PDF、DOCX、TXT、Markdown 上传，文档解析，切片，语义检索，重排和带引用回答。"}
 
+# 返回 HTTP 202；将响应中的 data.jobId 和 data.documentId 分别回填到 ingestJobId/documentId。
+
 ### Upload knowledge file
 POST {{rag}}/api/rag/documents/upload
 Authorization: Bearer {{accessToken}}
@@ -215,8 +218,16 @@ Content-Type: text/markdown
 AI Agent 平台知识库支持文件上传、解析、切片、检索和引用回答。
 --boundary--
 
+### Query asynchronous ingest job
+GET {{rag}}/api/rag/ingest-jobs/{{ingestJobId}}
+Authorization: Bearer {{accessToken}}
+
 ### List knowledge documents
 GET {{rag}}/api/rag/documents
+Authorization: Bearer {{accessToken}}
+
+### Reindex stored document with current parser/chunker
+POST {{rag}}/api/rag/documents/{{documentId}}/reindex
 Authorization: Bearer {{accessToken}}
 
 ### Delete knowledge document

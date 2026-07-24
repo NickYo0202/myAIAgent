@@ -5,9 +5,9 @@ import com.example.agentplatform.common.auth.CurrentUserContext;
 import com.example.agentplatform.domain.rag.ChunkHit;
 import com.example.agentplatform.domain.rag.CompressedContext;
 import com.example.agentplatform.domain.rag.DocumentDeleteResult;
-import com.example.agentplatform.domain.rag.DocumentIngestResult;
-import com.example.agentplatform.domain.rag.DocumentSource;
 import com.example.agentplatform.domain.rag.DocumentSummary;
+import com.example.agentplatform.domain.rag.IngestJobAccepted;
+import com.example.agentplatform.domain.rag.IngestJobView;
 import com.example.agentplatform.domain.rag.KnowledgeChunk;
 import com.example.agentplatform.domain.rag.RagEvalDataset;
 import com.example.agentplatform.domain.rag.RagEvalQuestion;
@@ -17,12 +17,15 @@ import com.example.agentplatform.domain.rag.RagEvalRunComparison;
 import com.example.agentplatform.domain.rag.RagEvalRunItem;
 import com.example.agentplatform.domain.rag.RagEvalTrend;
 import com.example.agentplatform.service.rag.ContextCompressor;
+import com.example.agentplatform.service.rag.DocumentIngestionService;
+import com.example.agentplatform.service.rag.KnowledgeSnapshotRefresher;
 import com.example.agentplatform.service.rag.KnowledgeBase;
 import com.example.agentplatform.service.rag.RagAnswerGenerator;
 import com.example.agentplatform.service.rag.RagRuntime;
 import com.example.agentplatform.service.rag.RagEvalDatasetParser;
-import com.example.agentplatform.util.rag.parser.DocumentParser;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,56 +39,87 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.time.Instant;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/rag")
 public class RagController {
     private final RagRuntime runtime;
+    private final DocumentIngestionService ingestionService;
+    private final KnowledgeSnapshotRefresher snapshotRefresher;
     private final String promptServiceBaseUrl;
-    private final DocumentParser documentParser = new DocumentParser();
     private final ContextCompressor contextCompressor = new ContextCompressor();
     private final RagEvalDatasetParser evalDatasetParser = new RagEvalDatasetParser();
 
-    public RagController(RagRuntime runtime, @Value("${rag.prompt-service.base-url:}") String promptServiceBaseUrl) {
+    public RagController(RagRuntime runtime,
+                         DocumentIngestionService ingestionService,
+                         KnowledgeSnapshotRefresher snapshotRefresher,
+                         @Value("${rag.prompt-service.base-url:}") String promptServiceBaseUrl) {
         this.runtime = runtime;
+        this.ingestionService = ingestionService;
+        this.snapshotRefresher = snapshotRefresher;
         this.promptServiceBaseUrl = promptServiceBaseUrl == null ? "" : promptServiceBaseUrl.trim();
     }
 
     @GetMapping("/documents")
     public ApiResponse<List<DocumentSummary>> documents() {
-        return ApiResponse.success(knowledgeBase().documents(currentUserId()));
+        return ApiResponse.success(ingestionService.documents(currentUserId()));
     }
 
     @PostMapping("/documents")
-    public ApiResponse<DocumentIngestResult> ingest(@RequestBody DocumentIngestRequest request) {
+    public ResponseEntity<ApiResponse<IngestJobAccepted>> ingest(@RequestBody DocumentIngestRequest request) {
         String name = request.name() == null || request.name().isBlank() ? "manual-note.md" : request.name().trim();
         String content = request.content() == null ? "" : request.content();
         if (content.isBlank()) {
             throw new IllegalArgumentException("文档内容不能为空。");
         }
-        DocumentSource source = new DocumentSource(UUID.randomUUID().toString(), name, "text/markdown", content, Instant.now());
-        return ApiResponse.success(knowledgeBase().ingest(source, currentUserId()));
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        IngestJobAccepted accepted = ingestionService.accept(
+                currentUserId(), "default", name, "text/markdown",
+                new ByteArrayInputStream(bytes), bytes.length);
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(ApiResponse.success(accepted));
     }
 
     @PostMapping("/documents/upload")
-    public ApiResponse<DocumentIngestResult> upload(@RequestParam("file") MultipartFile file) throws Exception {
+    public ResponseEntity<ApiResponse<IngestJobAccepted>> upload(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "kbId", defaultValue = "default") String kbId) throws Exception {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("上传文件不能为空。");
         }
-        return ApiResponse.success(knowledgeBase().ingest(documentParser.parse(file), currentUserId()));
+        IngestJobAccepted accepted = ingestionService.accept(
+                currentUserId(), kbId, file.getOriginalFilename(), file.getContentType(),
+                file.getInputStream(), file.getSize());
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(ApiResponse.success(accepted));
+    }
+
+    @GetMapping("/ingest-jobs/{jobId}")
+    public ApiResponse<IngestJobView> ingestJob(@PathVariable("jobId") String jobId) {
+        return ApiResponse.success(ingestionService.job(currentUserId(), jobId)
+                .orElseThrow(() -> new IllegalArgumentException("导入任务不存在或无权访问。")));
+    }
+
+    @PostMapping("/documents/{documentId}/reindex")
+    public ResponseEntity<ApiResponse<IngestJobAccepted>> reindex(
+            @PathVariable("documentId") String documentId) {
+        IngestJobAccepted accepted = ingestionService.reindex(currentUserId(), documentId);
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(ApiResponse.success(accepted));
     }
 
     @DeleteMapping("/documents/{documentId}")
-    public ApiResponse<DocumentDeleteResult> deleteDocument(@PathVariable String documentId) {
-        return ApiResponse.success(knowledgeBase().delete(currentUserId(), documentId));
+    public ApiResponse<DocumentDeleteResult> deleteDocument(
+            @PathVariable("documentId") String documentId) {
+        DocumentDeleteResult result = ingestionService.delete(currentUserId(), documentId);
+        snapshotRefresher.refreshIfChanged(currentUserId());
+        return ApiResponse.success(result);
     }
 
     @PostMapping("/retrieve")
     public ApiResponse<List<ChunkHit>> retrieve(@RequestBody RetrieveRequest request) {
+        snapshotRefresher.refreshIfChanged(currentUserId());
         return ApiResponse.success(knowledgeBase().retrieve(currentUserId(), request));
     }
 
@@ -107,14 +141,16 @@ public class RagController {
             throw new IllegalArgumentException("问题不能为空。");
         }
         int topK = request.topK() > 0 ? request.topK() : 5;
+        snapshotRefresher.refreshIfChanged(currentUserId());
         List<ChunkHit> hits = knowledgeBase().retrieve(currentUserId(), new RetrieveRequest(null, "default", null, question, question, topK * 4, topK * 4, topK));
-        List<KnowledgeChunk> sources = hits.stream().map(ChunkHit::toKnowledgeChunk).toList();
+        List<KnowledgeChunk> sources = knowledgeBase().answerContext(hits);
         String answer = new RagAnswerGenerator(runtime.answerMode(), promptServiceBaseUrl).generate(question, sources, authorizationHeader);
         return ApiResponse.success(new RagAnswerResponse(answer, hits.stream().map(RagSourceView::from).toList()));
     }
 
     @GetMapping("/chunks")
     public ApiResponse<List<KnowledgeChunk>> chunks() {
+        snapshotRefresher.refreshIfChanged(currentUserId());
         return ApiResponse.success(knowledgeBase().allChunks(currentUserId()));
     }
 

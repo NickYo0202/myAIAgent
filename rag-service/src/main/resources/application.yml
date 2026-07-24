@@ -11,6 +11,8 @@ spring:
       port: ${SPRING_DATA_REDIS_PORT:6379}
       password: ${SPRING_DATA_REDIS_PASSWORD:}
       database: ${SPRING_DATA_REDIS_DATABASE:0}
+      connect-timeout: ${SPRING_DATA_REDIS_CONNECT_TIMEOUT:1s}
+      timeout: ${SPRING_DATA_REDIS_TIMEOUT:1s}
   servlet:
     multipart:
       max-file-size: 50MB
@@ -23,6 +25,25 @@ spring:
     driver-class-name: ${SPRING_DATASOURCE_DRIVER_CLASS_NAME:com.mysql.cj.jdbc.Driver}
 
 rag:
+  role: ${RAG_ROLE:all}
+  ingestion:
+    poll-delay-ms: ${RAG_INGESTION_POLL_DELAY_MS:1000}
+    recovery-delay-ms: ${RAG_INGESTION_RECOVERY_DELAY_MS:5000}
+    cleanup-delay-ms: ${RAG_INGESTION_CLEANUP_DELAY_MS:60000}
+    legacy-migration-delay-ms: ${RAG_INGESTION_LEGACY_MIGRATION_DELAY_MS:60000}
+    semantic-boundary:
+      enabled: ${RAG_SEMANTIC_BOUNDARY_ENABLED:false}
+      base-url: ${RAG_SEMANTIC_BOUNDARY_BASE_URL:${DEEPSEEK_BASE_URL:https://api.deepseek.com}}
+      api-key: ${RAG_SEMANTIC_BOUNDARY_API_KEY:${DEEPSEEK_API_KEY:}}
+      model: ${RAG_SEMANTIC_BOUNDARY_MODEL:${DEEPSEEK_MODEL:deepseek-chat}}
+    redis:
+      stream: ${RAG_INGESTION_REDIS_STREAM:rag:ingest:jobs}
+      group: ${RAG_INGESTION_REDIS_GROUP:rag-ingestion-workers}
+    minio:
+      endpoint: ${RAG_INGESTION_MINIO_ENDPOINT:http://minio:9000}
+      access-key: ${RAG_INGESTION_MINIO_ACCESS_KEY:minioadmin}
+      secret-key: ${RAG_INGESTION_MINIO_SECRET_KEY:minioadmin}
+      bucket: ${RAG_INGESTION_MINIO_BUCKET:rag-documents}
   answer:
     mode: llm
   prompt-service:

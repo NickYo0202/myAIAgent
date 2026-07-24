@@ -37,6 +37,26 @@ public class FallbackVectorStore implements VectorStore {
     }
 
     @Override
+    public void writeBatch(List<KnowledgeChunk> chunks, List<Vector> embeddings) {
+        fallback.writeBatch(chunks, embeddings);
+        primary.writeBatch(chunks, embeddings);
+    }
+
+    @Override
+    public boolean flushAndVerify(String generationId, int expectedCount) {
+        return primary.flushAndVerify(generationId, expectedCount);
+    }
+
+    @Override
+    public void deleteGeneration(String generationId) {
+        try {
+            primary.deleteGeneration(generationId);
+        } finally {
+            fallback.deleteGeneration(generationId);
+        }
+    }
+
+    @Override
     public List<KnowledgeChunk> search(String question, Vector queryVector, int topK) {
         List<KnowledgeChunk> fallbackHits = fallback.search(question, queryVector, topK);
         if (!fallbackHits.isEmpty()) {
@@ -46,6 +66,48 @@ public class FallbackVectorStore implements VectorStore {
             return primary.search(question, queryVector, topK);
         } catch (Exception ignored) {
             // Milvus 查询失败时回退本地索引。
+            return List.of();
+        }
+    }
+
+    @Override
+    public List<KnowledgeChunk> search(String question,
+                                       Vector queryVector,
+                                       int topK,
+                                       String ownerUserId,
+                                       String kbId,
+                                       Set<String> activeGenerationIds) {
+        List<KnowledgeChunk> fallbackHits = fallback.search(
+                question, queryVector, topK, ownerUserId, kbId, activeGenerationIds);
+        if (!fallbackHits.isEmpty()) {
+            return fallbackHits;
+        }
+        try {
+            return primary.search(question, queryVector, topK, ownerUserId, kbId, activeGenerationIds);
+        } catch (Exception ignored) {
+            return List.of();
+        }
+    }
+
+    @Override
+    public List<KnowledgeChunk> search(String question,
+                                       Vector queryVector,
+                                       int topK,
+                                       String ownerUserId,
+                                       String kbId,
+                                       Set<String> activeGenerationIds,
+                                       Set<String> activeChunkIds) {
+        List<KnowledgeChunk> fallbackHits = fallback.search(
+                question, queryVector, topK, ownerUserId, kbId,
+                activeGenerationIds, activeChunkIds);
+        if (!fallbackHits.isEmpty()) {
+            return fallbackHits;
+        }
+        try {
+            return primary.search(
+                    question, queryVector, topK, ownerUserId, kbId,
+                    activeGenerationIds, activeChunkIds);
+        } catch (Exception ignored) {
             return List.of();
         }
     }

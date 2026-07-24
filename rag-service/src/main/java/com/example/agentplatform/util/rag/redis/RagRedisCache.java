@@ -114,6 +114,16 @@ public class RagRedisCache {
         }
     }
 
+    public String generationScopedKb(String kbId, Collection<String> activeGenerationIds) {
+        String generations = activeGenerationIds == null ? "" : activeGenerationIds.stream()
+                .filter(Objects::nonNull)
+                .filter(value -> !value.isBlank())
+                .sorted()
+                .reduce((left, right) -> left + "|" + right)
+                .orElse("");
+        return (kbId == null ? "default" : kbId) + ":generation:" + keys.hash(generations);
+    }
+
     private String retrieveKey(String kbId, String query, int vectorTopN, int keywordTopN, int finalTopK) {
         return retrieveKey(kbId, query, vectorTopN, keywordTopN, finalTopK, RagRetrieveCacheConfig.legacyWeighted());
     }
